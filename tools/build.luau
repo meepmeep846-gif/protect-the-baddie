@@ -7,6 +7,7 @@
 local fs = require("@lune/fs")
 local roblox = require("@lune/roblox")
 local process = require("@lune/process")
+local luau = require("@lune/luau")
 local Env = require("./lib/env")
 
 local PLACE = "badie.rblx.rbxl"
@@ -52,6 +53,11 @@ local function sync(game)
 		known[p] = true
 		if fs.isFile(p) then
 			local src = fs.readFile(p)
+			-- compile every script so syntax errors never reach the place file
+			local ok, err = pcall(luau.compile, src)
+			if not ok then
+				error("syntax error in " .. p .. ": " .. tostring(err))
+			end
 			if src ~= s.Source then
 				s.Source = src
 				changed += 1

@@ -1,5 +1,6 @@
 -- MapBuilder: builds the world at server start (BADDIE PLAZA lobby + N arena slots + lighting)
 -- and re-dresses an arena slot as the leader's chosen map right before a match starts.
+-- Slot i starts as the i-th map, so in the usual case no rebuild is needed at all.
 -- The actual building lives in Lib/LobbyBuilder and Lib/ArenaBuilder.
 local Lighting = game:GetService("Lighting")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -23,10 +24,27 @@ function MapBuilder.placeBaddie(model, groundCFrame, scale)
 	model:PivotTo(groundCFrame * CFrame.new(0, 0.1 * scale, 0))
 end
 
--- rebuild an arena slot as another map (keeps the same table so matches can hold on to it)
+-- rebuild an arena slot as another map (keeps the same table so matches can hold on to it).
+-- Slots start dressed one-per-map, so this only rebuilds when two squads want the same map.
 function MapBuilder.prepareArena(arena, mapId)
-	-- Keep the existing arena layout; do not rebuild when a match starts.
-	return
+	if arena.mapId == mapId then
+		return
+	end
+	ArenaBuilder.rebuild(arena, mapId)
+end
+
+-- a free arena slot, preferring one that is already dressed as `mapId`
+function MapBuilder.findArena(mapId)
+	local fallback = nil
+	for _, a in MapBuilder.arenas do
+		if not a.busy then
+			if a.mapId == mapId then
+				return a
+			end
+			fallback = fallback or a
+		end
+	end
+	return fallback
 end
 
 ----------------------------------------------------------------------
@@ -72,7 +90,15 @@ local function setupLighting()
 	rays.Parent = Lighting
 end
 
+local initialized = false
+
 function MapBuilder.init()
+	-- init() must only ever run once: a second run destroys the World this one built while
+	-- MapBuilder.arenas keeps the old (destroyed) arena tables (Workspace.Model.Script calls it too)
+	if initialized then
+		return
+	end
+	initialized = true
 	setupLighting()
 	local old = workspace:FindFirstChild("World")
 	if old then
@@ -92,9 +118,10 @@ function MapBuilder.init()
 	arenasFolder = Instance.new("Folder")
 	arenasFolder.Name = "Arenas"
 	arenasFolder.Parent = world
+	local maps = ArenaBuilder.mapOrder()
 	for i = 1, Config.ArenaCount do
 		local origin = V((i - (Config.ArenaCount + 1) / 2) * 520, 0, 900)
-		local arena = ArenaBuilder.build(arenasFolder, i, origin, Config.DefaultMap)
+		local arena = ArenaBuilder.build(arenasFolder, i, origin, maps[(i - 1) % #maps + 1])
 		arena.busy = false
 		table.insert(MapBuilder.arenas, arena)
 	end

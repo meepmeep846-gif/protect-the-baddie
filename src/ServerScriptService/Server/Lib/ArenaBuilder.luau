@@ -400,31 +400,64 @@ THEMES.LavaRave = {
 ----------------------------------------------------------------------
 -- public
 ----------------------------------------------------------------------
-function ArenaBuilder.build(parent, index, origin, mapId)
-	mapId = if THEMES[mapId] then mapId else Config.DefaultMap
+-- map ids in menu order (arena slot i starts dressed as the i-th map)
+function ArenaBuilder.mapOrder()
+	local ids = {}
+	for id in THEMES do
+		if Config.Maps[id] then
+			table.insert(ids, id)
+		end
+	end
+	table.sort(ids, function(a, b)
+		return (Config.Maps[a].Order or 99) < (Config.Maps[b].Order or 99)
+	end)
+	return ids
+end
+
+-- dress `arena.model` as `mapId` and (re)fill the arena table's layout fields
+local function fill(arena, mapId)
 	local T = THEMES[mapId]
-	local model = Instance.new("Model")
-	model.Name = "Arena" .. index
+	local model, origin = arena.model, arena.origin
 	model:SetAttribute("MapId", mapId)
-	model:SetAttribute("Origin", origin)
-	model.Parent = parent
 	local gates, spawns = skeleton(model, origin, T)
 	T.dress(model, origin)
+	arena.gates = gates
+	arena.spawns = spawns
+	arena.baddieCFrame = CFrame.new(origin + V(0, 1.05, 0))
+	arena.radius = R
+	arena.mapId = mapId
+end
+
+function ArenaBuilder.build(parent, index, origin, mapId)
+	mapId = if THEMES[mapId] then mapId else Config.DefaultMap
+	local model = Instance.new("Model")
+	model.Name = "Arena" .. index
+	model:SetAttribute("Origin", origin)
 	local enemies = Instance.new("Folder")
 	enemies.Name = "Enemies"
 	enemies.Parent = model
-	CollectionService:AddTag(model, "Arena")
-	return {
+	local arena = {
 		index = index,
 		origin = origin,
 		model = model,
 		enemiesFolder = enemies,
-		gates = gates,
-		spawns = spawns,
-		baddieCFrame = CFrame.new(origin + V(0, 1.05, 0)),
-		radius = R,
-		mapId = mapId,
 	}
+	fill(arena, mapId)
+	model.Parent = parent
+	CollectionService:AddTag(model, "Arena")
+	return arena
+end
+
+-- re-dress an idle arena slot as another map, in place: the arena table, its model and its
+-- Enemies folder stay the same objects (matches + clients keep their references)
+function ArenaBuilder.rebuild(arena, mapId)
+	mapId = if THEMES[mapId] then mapId else Config.DefaultMap
+	for _, child in arena.model:GetChildren() do
+		if child ~= arena.enemiesFolder then
+			child:Destroy()
+		end
+	end
+	fill(arena, mapId)
 end
 
 return ArenaBuilder

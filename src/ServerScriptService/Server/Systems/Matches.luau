@@ -1413,14 +1413,7 @@ end
 -- opts: { map = mapId, difficulty = difficultyId } (validated against the leader's level)
 function Matches.startMatch(players, opts)
 	opts = opts or {}
-	local arena = nil
-	for _, a in MapBuilder.arenas do
-		if not a.busy then
-			arena = a
-			break
-		end
-	end
-	if not arena then
+	if not Matches.hasFreeArena() then
 		return false, "All arenas are busy! Try again in a few seconds."
 	end
 	local list = {}
@@ -1446,6 +1439,11 @@ function Matches.startMatch(players, opts)
 	local mapDef = Config.Maps[mapId]
 	local diffDef = Config.Difficulties[diffId]
 
+	-- prefer a free slot that is already dressed as this map (no rebuild needed)
+	local arena = MapBuilder.findArena(mapId)
+	if not arena then
+		return false, "All arenas are busy! Try again in a few seconds."
+	end
 	arena.busy = true
 	local okBuild, buildErr = pcall(MapBuilder.prepareArena, arena, mapId)
 	if not okBuild then

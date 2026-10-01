@@ -228,10 +228,71 @@ end
 -- per-map lighting
 ----------------------------------------------------------------------
 local currentLook = nil
+local LOOK_TWEEN = TweenInfo.new(1.4, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
 
+-- the server's setupLighting() creates one of each of these (client-side edits stay local)
+local function lightingEffect(className)
+	for _, child in Lighting:GetChildren() do
+		if child.ClassName == className then
+			return child
+		end
+	end
+	return nil
+end
+
+-- Config.Maps[mapId].Lighting: ClockTime, Brightness, Ambient, OutdoorAmbient, Atmo*, Tint,
+-- Saturation, Contrast + optional Bloom, SunRays, Diffuse, Specular, Stars, SunSize, MoonSize
 local function applyLook(mapId)
-	-- Keep the default lighting; do not change the map look when a match starts.
-	return
+	local def = Config.Maps[mapId]
+	local L = def and def.Lighting
+	if not L or currentLook == mapId then
+		return
+	end
+	local instant = currentLook == nil
+	currentLook = mapId
+	local function set(inst, props)
+		if not inst then
+			return
+		end
+		if instant then
+			for k, v in props do
+				inst[k] = v
+			end
+		else
+			TweenService:Create(inst, LOOK_TWEEN, props):Play()
+		end
+	end
+	-- time of day snaps (tweening ClockTime would spin the sun across the sky); the player is
+	-- being teleported at that moment anyway
+	Lighting.ClockTime = L.ClockTime or 14
+	set(Lighting, {
+		Brightness = L.Brightness or 2,
+		Ambient = L.Ambient,
+		OutdoorAmbient = L.OutdoorAmbient,
+		EnvironmentDiffuseScale = L.Diffuse or 0.6,
+		EnvironmentSpecularScale = L.Specular or 0.6,
+	})
+	set(lightingEffect("Atmosphere"), {
+		Color = L.AtmoColor,
+		Decay = L.AtmoDecay,
+		Density = L.AtmoDensity or 0.3,
+		Haze = L.AtmoHaze or 1,
+		Glare = L.AtmoGlare or 0.3,
+	})
+	set(lightingEffect("ColorCorrectionEffect"), {
+		TintColor = L.Tint or Color3.new(1, 1, 1),
+		Saturation = L.Saturation or 0,
+		Contrast = L.Contrast or 0,
+		Brightness = L.CCBrightness or 0.02,
+	})
+	set(lightingEffect("BloomEffect"), { Intensity = L.Bloom or 0.7 })
+	set(lightingEffect("SunRaysEffect"), { Intensity = L.SunRays or 0.06 })
+	local sky = lightingEffect("Sky")
+	if sky then
+		sky.StarCount = L.Stars or 3000
+		sky.SunAngularSize = L.SunSize or 21
+		sky.MoonAngularSize = L.MoonSize or 11
+	end
 end
 
 local function myArenaMap()
