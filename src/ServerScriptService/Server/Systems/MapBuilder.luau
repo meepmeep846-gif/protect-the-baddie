@@ -119,10 +119,14 @@ function MapBuilder.init()
 			PhysicsService:RegisterCollisionGroup(group)
 		end)
 	end
-	pcall(function()
-		PhysicsService:CollisionGroupSetCollidable(ArenaBuilder.BARRIER_GROUP, "Enemies", false)
-		PhysicsService:CollisionGroupSetCollidable(ArenaBuilder.ENEMY_GUARD_GROUP, "Default", false)
-	end)
+	for _, pair in { { ArenaBuilder.BARRIER_GROUP, "Enemies" }, { ArenaBuilder.ENEMY_GUARD_GROUP, "Default" } } do
+		local ok, err = pcall(function()
+			PhysicsService:CollisionGroupSetCollidable(pair[1], pair[2], false)
+		end)
+		if not ok then
+			warn("[MapBuilder] collision group setup failed: " .. tostring(err))
+		end
+	end
 	local world = Instance.new("Folder")
 	world.Name = "World"
 	world.Parent = workspace

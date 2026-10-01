@@ -1549,9 +1549,13 @@ local function fill(arena, mapId)
 	local T = THEMES[mapId]
 	local model, origin = arena.model, arena.origin
 	model:SetAttribute("MapId", mapId)
+	-- (a frame between phases: an arena can be rebuilt while other matches are running)
 	local gates = skeleton(model, origin, T)
+	task.wait()
 	local L = (T.layout or defaultLayout)(model, origin, T)
+	task.wait()
 	T.dress(model, origin, L)
+	task.wait()
 	arena.gates = gates
 	arena.lanes = L.lanes
 	arena.spawns = spawnSpots(origin, L.spawnAngles, L.spawnRadius)
@@ -1585,6 +1589,8 @@ end
 -- Enemies folder stay the same objects (matches + clients keep their references)
 function ArenaBuilder.rebuild(arena, mapId)
 	mapId = if THEMES[mapId] then mapId else Config.DefaultMap
+	-- if this fails halfway, the next match that wants the slot rebuilds it again
+	arena.mapId = nil
 	for _, child in arena.model:GetChildren() do
 		if child ~= arena.enemiesFolder then
 			child:Destroy()

@@ -23,6 +23,7 @@ Matches.MatchEnded = Util.Signal()
 
 local matches = {} -- [id] = match
 local playerMatch = {} -- [player] = match
+local reserved = {} -- [player] = true while a startMatch call places them (it can yield)
 local nextId = 0
 
 local STAGE_RADIUS = 6.5
@@ -1562,7 +1563,7 @@ function Matches.startMatch(players, opts)
 	end
 	local list = {}
 	for _, p in players do
-		if p.Parent and not playerMatch[p] and PlayerData.get(p) then
+		if p.Parent and not playerMatch[p] and not reserved[p] and PlayerData.get(p) then
 			table.insert(list, p)
 		end
 	end
@@ -1589,9 +1590,25 @@ function Matches.startMatch(players, opts)
 		return false, "All arenas are busy! Try again in a few seconds."
 	end
 	arena.busy = true
+	-- re-dressing a slot can take a few frames: hold on to these players meanwhile
+	for _, p in list do
+		reserved[p] = true
+	end
 	local okBuild, buildErr = pcall(MapBuilder.prepareArena, arena, mapId)
 	if not okBuild then
 		warn("[Matches] arena build failed: " .. tostring(buildErr))
+	end
+	for _, p in list do
+		reserved[p] = nil
+	end
+	for i = #list, 1, -1 do
+		if not list[i].Parent then
+			table.remove(list, i)
+		end
+	end
+	if #list == 0 then
+		arena.busy = false
+		return false, "Nobody is ready to play yet."
 	end
 	nextId += 1
 	local props = Instance.new("Folder")

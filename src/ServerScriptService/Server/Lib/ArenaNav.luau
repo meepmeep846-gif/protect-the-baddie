@@ -64,38 +64,34 @@ local function segBoxDist(o, ax, az, bx, bz)
 	local px, pz = dax * o.ux + daz * o.uz, -dax * o.uz + daz * o.ux
 	local qx, qz = dbx * o.ux + dbz * o.uz, -dbx * o.uz + dbz * o.ux
 	local hx, hz = o.hx, o.hz
-	-- Liang-Barsky clip: does the segment cross the rectangle?
-	local t0, t1 = 0, 1
+	-- Liang-Barsky clip: does the segment cross the rectangle? (unrolled: this is the hot loop
+	-- of the graph build)
 	local dx, dz = qx - px, qz - pz
+	local t0, t1 = 0, 1
 	local hit = true
-	for _, e in { { -dx, px + hx }, { dx, hx - px }, { -dz, pz + hz }, { dz, hz - pz } } do
-		local pp, qq = e[1], e[2]
+	local function clip(pp, qq)
 		if pp == 0 then
-			if qq < 0 then
-				hit = false
-				break
+			return qq >= 0
+		end
+		local r = qq / pp
+		if pp < 0 then
+			if r > t1 then
+				return false
+			end
+			if r > t0 then
+				t0 = r
 			end
 		else
-			local r = qq / pp
-			if pp < 0 then
-				if r > t1 then
-					hit = false
-					break
-				end
-				if r > t0 then
-					t0 = r
-				end
-			else
-				if r < t0 then
-					hit = false
-					break
-				end
-				if r < t1 then
-					t1 = r
-				end
+			if r < t0 then
+				return false
+			end
+			if r < t1 then
+				t1 = r
 			end
 		end
+		return true
 	end
+	hit = clip(-dx, px + hx) and clip(dx, hx - px) and clip(-dz, pz + hz) and clip(dz, hz - pz)
 	if hit then
 		return 0
 	end
@@ -113,6 +109,10 @@ local function segBoxDist(o, ax, az, bx, bz)
 	return math.min(ptBox(px, pz), ptBox(qx, qz), ptSeg(-hx, -hz), ptSeg(hx, -hz), ptSeg(-hx, hz), ptSeg(hx, hz))
 end
 
+local function cellKey(gx, gz)
+	return (gx + 4096) * 8192 + (gz + 4096)
+end
+
 -- footprints bucketed by every cell their bounding circle touches
 local function buildGrid(model, groundY)
 	local grid = {}
@@ -121,9 +121,10 @@ local function buildGrid(model, groundY)
 			local o = footprint(d, groundY)
 			if o then
 				local r = math.sqrt(o.hx * o.hx + o.hz * o.hz)
+				o.r = r
 				for gx = math.floor((o.cx - r) / CELL), math.floor((o.cx + r) / CELL) do
 					for gz = math.floor((o.cz - r) / CELL), math.floor((o.cz + r) / CELL) do
-						local k = gx .. ":" .. gz
+						local k = cellKey(gx, gz)
 						grid[k] = grid[k] or {}
 						table.insert(grid[k], o)
 					end
@@ -135,17 +136,28 @@ local function buildGrid(model, groundY)
 end
 
 -- is the straight segment a->b at least `clear` studs from every footprint?
+local sweepStamp = 0
 local function sweepClear(grid, a, b, clear)
-	local minX, maxX = math.min(a.X, b.X) - clear, math.max(a.X, b.X) + clear
-	local minZ, maxZ = math.min(a.Z, b.Z) - clear, math.max(a.Z, b.Z) + clear
-	local seen = {}
+	local ax, az, bx, bz = a.X, a.Z, b.X, b.Z
+	local minX, maxX = math.min(ax, bx) - clear, math.max(ax, bx) + clear
+	local minZ, maxZ = math.min(az, bz) - clear, math.max(az, bz) + clear
+	sweepStamp += 1
+	local stamp = sweepStamp
 	for gx = math.floor(minX / CELL), math.floor(maxX / CELL) do
 		for gz = math.floor(minZ / CELL), math.floor(maxZ / CELL) do
-			for _, o in grid[gx .. ":" .. gz] or {} do
-				if not seen[o] then
-					seen[o] = true
-					if segBoxDist(o, a.X, a.Z, b.X, b.Z) < clear then
-						return false
+			local bucket = grid[cellKey(gx, gz)]
+			if bucket then
+				for _, o in bucket do
+					-- footprints sit in several cells: test each one once per sweep
+					if o.stamp ~= stamp then
+						o.stamp = stamp
+						-- cheap bounding-box reject first
+						local r = o.r
+						if o.cx + r >= minX and o.cx - r <= maxX and o.cz + r >= minZ and o.cz - r <= maxZ then
+							if segBoxDist(o, ax, az, bx, bz) < clear then
+								return false
+							end
+						end
 					end
 				end
 			end
@@ -160,6 +172,14 @@ ArenaNav.sweepClear = sweepClear
 ----------------------------------------------------------------------
 function ArenaNav.build(arena)
 	local origin = arena.origin
+	-- never hold the server for long (an arena can be rebuilt while other matches are running)
+	local lastYield = os.clock()
+	local function breathe()
+		if os.clock() - lastYield > 0.03 then
+			task.wait()
+			lastYield = os.clock()
+		end
+	end
 	-- lane lengths (route cost from each point)
 	arena.hasBossLanes = false
 	for _, lane in arena.lanes do
@@ -215,6 +235,7 @@ function ArenaNav.build(arena)
 	end
 	-- links: nearby nodes with a clear, body-wide line between them
 	for i = 1, #nodes do
+		breathe()
 		local a = nodes[i]
 		for j = i + 1, #nodes do
 			local b = nodes[j]
@@ -256,6 +277,7 @@ function ArenaNav.build(arena)
 				end
 			end
 			table.remove(open, bi)
+			breathe()
 			if not done[best] then
 				done[best] = true
 				for _, l in best.links do
