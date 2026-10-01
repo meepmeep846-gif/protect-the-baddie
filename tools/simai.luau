@@ -12,7 +12,14 @@ local Env = require("./lib/env")
 local V, CF = roblox.Vector3.new, roblox.CFrame
 local SECONDS = tonumber(process.args[1]) or 150
 -- "--endure": she never falls (her damage is counted, then healed) so later waves get played
-local ENDURE = process.args[2] == "--endure"
+local ENDURE = table.find(process.args, "--endure") ~= nil
+-- "--from N": start at wave N (set during the opening countdown)
+local FROM = 0
+for i, a in process.args do
+	if a == "--from" then
+		FROM = tonumber(process.args[i + 1]) or 0
+	end
+end
 local DT = 1 / 20
 
 ----------------------------------------------------------------------
@@ -147,9 +154,16 @@ roblox.implementMethod("Instance", "GetPropertyChangedSignal", function(self, na
 end)
 
 local fxCounts = {}
-roblox.implementMethod("RemoteEvent", "FireClient", function(self, player, kind)
+local blinkEvents = {}
+local lastBlink = {}
+roblox.implementMethod("RemoteEvent", "FireClient", function(self, player, kind, a, b)
 	if self.Name == "FX" and type(kind) == "string" then
 		fxCounts[kind] = (fxCounts[kind] or 0) + 1
+		-- (every player gets the same FX; keep one per position)
+		if kind == "Blink" and typeof(b) == "Vector3" and lastBlink[1] ~= b then
+			lastBlink[1] = b
+			table.insert(blinkEvents, { from = a, to = b })
+		end
 	end
 end)
 roblox.implementMethod("RemoteEvent", "FireAllClients", function() end)
@@ -366,6 +380,9 @@ for ai, arena in MapBuilder.arenas do
 		continue
 	end
 	local match = Matches.getMatch(players[1])
+	if FROM > 1 then
+		match.wave = FROM - 1
+	end
 	-- the AI loop (Matches.start) runs as its own thread, like on the server
 	local aiThread = coroutine.create(Matches.start)
 	resume(aiThread)
@@ -379,6 +396,8 @@ for ai, arena in MapBuilder.arenas do
 	end
 	local maxWave, spawned, killed, worstHp = 0, 0, 0, 1
 	local hitsOnHer = 0
+	local traitBlinks, hops = 0, 0
+	blinkEvents = {}
 	local seen = {}
 	local t0 = clock
 	local nextShot = 0
@@ -394,6 +413,25 @@ for ai, arena in MapBuilder.arenas do
 		end
 		stepEnemies(match, blocked)
 		runDue()
+		-- who blinked? a Ninjaccino using its trait, or anything else being hopped out of a jam
+		for _, ev in blinkEvents do
+			local best, bestD = nil, 4
+			for _, e in Matches.allEnemies(match) do
+				local d = (V(e.root.CFrame.X, 0, e.root.CFrame.Z) - V(ev.to.X, 0, ev.to.Z)).Magnitude
+				if d < bestD then
+					best, bestD = e, d
+				end
+			end
+			if best and best.traits.Blink then
+				traitBlinks += 1
+			else
+				hops += 1
+				if process.env.SIMAI_DEBUG then
+					print(string.format("    hop: %s from (%.0f, %.0f) to (%.0f, %.0f)", best and best.id or "?", ev.from.X - o.X, ev.from.Z - o.Z, ev.to.X - o.X, ev.to.Z - o.Z))
+				end
+			end
+		end
+		blinkEvents = {}
 		-- shooting: each player hits the nearest enemy within 90 studs (weak on purpose: some
 		-- enemies must get through and attack her so that path runs too)
 		if clock >= nextShot then
@@ -436,9 +474,17 @@ for ai, arena in MapBuilder.arenas do
 			killed += 1
 		end
 	end
+	if process.env.SIMAI_DEBUG then
+		for _, e in Matches.allEnemies(match) do
+			if not e.dead then
+				local p = e.root.CFrame.Position - o
+				print(string.format("    alive: %-12s at (%.0f, %.0f) r %.0f hp %d/%d route %s wp %s", e.id, p.X, p.Z, V(p.X, 0, p.Z).Magnitude, e.hum.Health, e.hum.MaxHealth, tostring(e.route ~= nil), tostring(e.wp)))
+			end
+		end
+	end
 	local line = string.format(
-		"%s %-12s waves reached %d, enemies %d (killed %d), Baddie low %d%%, ticks she took damage %d, blink FX %d",
-		arena.model.Name, arena.mapId, maxWave, spawned, killed, math.floor(worstHp * 100), hitsOnHer, fxCounts.Blink or 0
+		"%s %-12s waves reached %d, enemies %d (killed %d), Baddie low %d%%, ticks she took damage %d, ninja blinks %d, last-resort hops %d",
+		arena.model.Name, arena.mapId, maxWave, spawned, killed, math.floor(worstHp * 100), hitsOnHer, traitBlinks, hops
 	)
 	table.insert(report, line)
 	print(line)
