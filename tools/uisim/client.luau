@@ -455,8 +455,10 @@ overrides.HapticService = {
 }
 
 overrides.TextService = {
-	GetTextSize = function(_, text, size)
-		return Vector2.new(#text * size * 0.5, size)
+	GetTextSize = function(_, text, size, font)
+		local name = if font then font.Name else ""
+		local em = if name == "LuckiestGuy" or string.find(name, "Builder") then 0.53 else 0.58
+		return Vector2.new(#text * size * em, size)
 	end,
 }
 

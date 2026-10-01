@@ -1079,6 +1079,43 @@ list.menus = function(ctx)
 	end)
 end
 
+-- level up / evolve / rebirth moments: full takeover in the lobby, never over a fight
+list.celebrate = function(ctx)
+	local Sim, Client = ctx.Sim, ctx.Client
+	local server = enterLobby(ctx)
+	local root = ui(Client).Root
+	step(ctx, "lobby level-up takeover, queued evolve + rebirth", function()
+		Client.fire("FX", "LevelUp", 15, "Bodyguard", 450, true)
+		Sim.advance(0.7)
+		local o = root.Celebration
+		expect(ctx, o.Visible and o.Title.Text == "LEVEL UP!", "level-up takeover shows")
+		shot(ctx, "celebrate_levelup")
+		Client.fire("FX", "WeaponEvolved", "Blaster")
+		Client.fire("FX", "Reborn", 1, 1, "Phoenix Queen outfit + 50 gems")
+		Sim.advance(3.6)
+		expect(ctx, o.Visible and o.Title.Text == "EVOLVED!", "evolve plays after the level-up")
+		shot(ctx, "celebrate_evolve")
+		Sim.advance(3.8)
+		expect(ctx, o.Visible and o.Title.Text == "REBIRTH!", "rebirth plays next")
+		shot(ctx, "celebrate_rebirth")
+		Sim.advance(4)
+		expect(ctx, not o.Visible, "takeover ends")
+	end)
+	step(ctx, "match level-up is a notice, not a takeover", function()
+		matchScene(ctx, server)
+		local rs0 = Sim.connectionsByName().RenderStepped or 0
+		Client.fire("FX", "LevelUp", 16, "Bodyguard", 470, false)
+		Sim.advance(0.6)
+		expect(ctx, not root.Celebration.Visible, "no takeover during a fight")
+		expect(ctx, Client.find(root, function(d)
+			return d:IsA("TextLabel") and string.find(d.Text, "LEVEL 16!", 1, true) == 1
+		end) ~= nil, "level-up notice shows")
+		shot(ctx, "celebrate_match")
+		expect(ctx, (Sim.connectionsByName().RenderStepped or 0) <= rs0, "no extra per-frame work")
+	end)
+end
+
+
 function Scenarios.run(name, ctx)
 	local fn = list[name]
 	assert(fn, "unknown scenario " .. tostring(name))

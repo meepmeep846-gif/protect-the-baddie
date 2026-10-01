@@ -467,8 +467,10 @@ local function buildSlots(slots, levels)
 		end
 		local color = T.color(def.Color)
 		local holder = create("Frame", { Name = "Slot" .. slot, BackgroundTransparency = 1, Size = UDim2.fromOffset(size, size + 6), LayoutOrder = slot, Parent = abilityHolder })
+		-- dark face ringed with the ability's colour: same-coloured icons (a pink heart on pink)
+		-- stay readable, and the cooldown number reads against it
 		local btn = UIKit.Button(holder, "", {
-			color = color,
+			color = color:Lerp(T.Ink, 0.55),
 			size = UDim2.fromOffset(size, size + 4),
 			radius = "full",
 			depth = 4,
@@ -481,10 +483,12 @@ local function buildSlots(slots, levels)
 		})
 		local face = btn.Face
 		local z = 10
+		local rim = create("Frame", { Name = "Rim", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = z - 1, Parent = face })
+		UIKit.corner(rim, "full")
+		create("UIStroke", { Thickness = 4, Color = color, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = rim })
 		local icon = UIKit.icon(face, def.Icon, UDim2.fromScale(0.56, 0.56), UDim2.fromScale(0.5, 0.42), {
 			anchor = Vector2.new(0.5, 0.5),
 			z = z,
-			color = if def.Icon == "ring" or def.Icon == "dash" then T.Text else nil,
 		})
 		-- level pips
 		local pips = create("Frame", { BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0.72, 0), Size = UDim2.fromOffset(56, 8), ZIndex = z, Parent = face })

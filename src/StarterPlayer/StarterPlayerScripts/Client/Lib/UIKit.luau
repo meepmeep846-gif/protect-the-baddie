@@ -15,6 +15,7 @@ local RunService = game:GetService("RunService")
 local Lighting = game:GetService("Lighting")
 local GuiService = game:GetService("GuiService")
 local UserInputService = game:GetService("UserInputService")
+local TextService = game:GetService("TextService")
 local ContextActionService = game:GetService("ContextActionService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -2398,10 +2399,13 @@ function UIKit.toast(msg, colorName, icon)
 	end
 	local color = Theme.color(colorName or "Cyan")
 	local stamp = math.floor(now * 100)
+	-- the pill fits its text: icon well + text + room for the "x2" counter
+	local ok, ext = pcall(TextService.GetTextSize, TextService, msg, 21, Theme.Font.Heading, Vector2.new(4000, 40))
+	local textW = if ok and typeof(ext) == "Vector2" then ext.X else #msg * 11
 	local holder = create("Frame", {
 		Name = "Toast",
 		BackgroundTransparency = 1,
-		Size = UDim2.fromOffset(600, 48),
+		Size = UDim2.fromOffset(math.clamp(textW + 120, 280, 620), 48),
 		LayoutOrder = if toastTop then -stamp else stamp,
 		ZIndex = Theme.Layer.Toast,
 		Parent = toastHolder,

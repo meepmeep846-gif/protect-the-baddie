@@ -1042,12 +1042,26 @@ local function contentRect(parent)
 	return ppos, psize, pk
 end
 
-local function textHeightEstimate(p, width)
+-- average advance per character as a fraction of the text size (measured from the fonts)
+local function fontEm(p)
+	local font = readProp(p, "Font")
+	local name = if font then font.Name else ""
+	if name == "LuckiestGuy" then
+		return 0.53
+	elseif string.find(name, "Builder") then
+		return 0.53
+	end
+	return 0.58
+end
+
+-- TextSize is in the gui's own (pre-UIScale) units, so scale it by `pk` like any offset
+local function textHeightEstimate(p, width, pk)
+	pk = pk or 1
 	local text = readProp(p, "Text") or ""
-	local size = readProp(p, "TextSize") or 14
+	local size = (readProp(p, "TextSize") or 14) * pk
 	local lines = 1
 	if readProp(p, "TextWrapped") and width > 0 then
-		lines = math.max(1, math.ceil((#text * size * 0.5) / width))
+		lines = math.max(1, math.ceil((#text * size * fontEm(p)) / width))
 	end
 	for _ in string.gmatch(text, "\n") do
 		lines += 1
@@ -1111,9 +1125,7 @@ local function naturalSize(p, csize, pk)
 			total += math.max(0, n - 1) * (pad.Offset * pk)
 			ext = if horiz then v2(total, cross) else v2(cross, total)
 		elseif isA(p, "TextLabel") or isA(p, "TextButton") or isA(p, "TextBox") then
-			local font = readProp(p, "Font")
-			local em = if font and font.Name == "LuckiestGuy" then 0.62 elseif font and string.find(font.Name, "Builder") then 0.53 else 0.57
-			ext = v2(#(readProp(p, "Text") or "") * (readProp(p, "TextSize") or 14) * em, textHeightEstimate(p, w))
+			ext = v2(#(readProp(p, "Text") or "") * (readProp(p, "TextSize") or 14) * pk * fontEm(p), textHeightEstimate(p, w, pk))
 		else
 			for _, c in guiChildren(p) do
 				local cs = naturalSize(c, v2(w, h), pk)
