@@ -565,6 +565,250 @@ local function neonParkDress(model, o, L)
 end
 
 ----------------------------------------------------------------------
+-- BEACH PARTY pieces
+----------------------------------------------------------------------
+-- everything outside the wall sits on this (no more floating in the void)
+local function outerGround(model, o, radius, color, material, y)
+	K.part(model, "OuterGround", V(2, radius * 2, radius * 2), CFrame.new(o + V(0, (y or -0.2) - 1, 0)) * K.ROT_UP, color, material, { shape = K.CYL, canCollide = false, shadow = false })
+end
+
+-- a low, wide sand dune: players can hop on top, enemies walk around it
+local function dune(model, pos, radius, color)
+	K.part(model, "Dune", V(2.2, radius * 2, radius * 2), CFrame.new(pos + V(0, 1.1, 0)) * K.ROT_UP, color, Enum.Material.Sand, { shape = K.CYL })
+	K.part(model, "DuneTop", V(1.2, radius * 1.4, radius * 1.4), CFrame.new(pos + V(0, 2.8, 0)) * K.ROT_UP, color:Lerp(rgb(255, 255, 255), 0.06), Enum.Material.Sand, { shape = K.CYL })
+	for i = 0, 5 do
+		local a = i / 6 * math.pi * 2 + 0.3
+		K.ball(model, "DuneEdge", 3.6, pos + V(math.cos(a) * (radius - 0.6), 0.3, math.sin(a) * (radius - 0.6)), color, Enum.Material.Sand, { canCollide = false, shadow = false })
+	end
+	for i = 0, 2 do
+		local a = i * 2.1 + radius
+		K.part(model, "DuneGrass", V(0.25, 2.2, 0.25), CFrame.new(pos + V(math.cos(a) * radius * 0.4, 4, math.sin(a) * radius * 0.4)) * CFrame.Angles(0.25, a, 0.2), rgb(120, 170, 70), Enum.Material.Grass, { canCollide = false, shadow = false })
+	end
+end
+
+-- lifeguard station: a solid hut you can stand on (perch), ramp up the side
+local function lifeguardStation(model, o, deg, radius, rampSide)
+	local h = 8
+	local center = P(o, deg, radius)
+	local out = (center - o).Unit
+	local tan = V(-out.Z, 0, out.X)
+	local cf = CFrame.lookAt(center, center + out)
+	K.part(model, "StationBase", V(11, h - 0.5, 11), cf * CFrame.new(0, (h - 0.5) / 2, 0), rgb(245, 245, 240), Enum.Material.WoodPlanks)
+	for i = 0, 2 do
+		K.part(model, "StationStripe", V(11.1, 0.7, 11.1), cf * CFrame.new(0, 1.5 + i * 2.2, 0), rgb(240, 70, 70), Enum.Material.WoodPlanks, { canCollide = false })
+	end
+	K.part(model, "StationDeck", V(12, 0.5, 12), cf * CFrame.new(0, h - 0.25, 0), rgb(200, 150, 100), Enum.Material.WoodPlanks)
+	for _, side in { { 0, 1 }, { 0, -1 }, { -rampSide, 0 } } do
+		local size = if side[1] ~= 0 then V(0.4, 1.3, 12) else V(12, 1.3, 0.4)
+		K.part(model, "Railing", size, cf * CFrame.new(side[1] * 5.8, h + 0.65, side[2] * 5.8), rgb(255, 255, 255), Enum.Material.WoodPlanks)
+	end
+	-- the little lookout hut + red roof + a rescue buoy
+	K.part(model, "LookoutHut", V(5, 4, 5), cf * CFrame.new(-rampSide * 2.5, h + 2, 2.5), rgb(250, 250, 245), Enum.Material.WoodPlanks, { canCollide = false })
+	K.part(model, "LookoutRoof", V(7, 0.6, 7), cf * CFrame.new(-rampSide * 2.5, h + 4.4, 2.5), rgb(235, 60, 60), Enum.Material.SmoothPlastic, { canCollide = false })
+	K.part(model, "Buoy", V(0.8, 3, 3), cf * CFrame.new(-rampSide * 5.95, h - 2, 0) * K.ROT_FWD * CFrame.Angles(0, math.rad(90), 0), rgb(255, 120, 60), Enum.Material.SmoothPlastic, { shape = K.CYL, canCollide = false })
+	local flagPole = K.part(model, "FlagPole", V(0.25, 7, 0.25), cf * CFrame.new(-rampSide * 5.2, h + 3.5, -5.2), rgb(255, 255, 255), Enum.Material.Metal, { canCollide = false })
+	K.part(model, "Flag", V(0.1, 1.6, 2.6), flagPole.CFrame * CFrame.new(0, 2.6, 1.3), rgb(255, 210, 60), Enum.Material.Fabric, { canCollide = false })
+	local edge = center + tan * (rampSide * 6) + V(0, h, 0)
+	K.ramp(model, "Ramp", edge, tan * rampSide, 17, 5.5, rgb(200, 150, 100), Enum.Material.WoodPlanks)
+	local padPos = center - out * 9
+	local pad = K.part(model, "BouncePad", V(0.6, 5, 5), CFrame.new(padPos + V(0, 0.3, 0)) * K.ROT_UP, C.Cyan, NEON, { shape = K.CYL })
+	pad:SetAttribute("BouncePower", 84)
+	K.tag(pad, "Bounce")
+	K.part(model, "BounceRing", V(0.5, 6.2, 6.2), CFrame.new(padPos + V(0, 0.2, 0)) * K.ROT_UP, rgb(255, 255, 255), Enum.Material.SmoothPlastic, { shape = K.CYL, canCollide = false })
+end
+
+-- a long raised pier deck against the wall (perch): a ramp at the far end, a bounce pad in front
+local function pierDeck(model, o, deg, radius, length, rampSide)
+	local h = 6
+	local center = P(o, deg, radius)
+	local out = (center - o).Unit
+	local tan = V(-out.Z, 0, out.X)
+	local cf = CFrame.lookAt(center, center + out)
+	local plank = rgb(170, 120, 80)
+	-- solid pilings block (enemies can't wander underneath, no dead strip behind it), planked top
+	local depth = R - 1.5 - radius + 4.5
+	K.part(model, "PierBase", V(length, h - 0.5, depth), cf * CFrame.new(0, (h - 0.5) / 2, -(depth / 2 - 4.5)), rgb(120, 85, 60), Enum.Material.WoodPlanks)
+	K.part(model, "PierDeck", V(length + 1, 0.5, depth + 1), cf * CFrame.new(0, h - 0.25, -(depth / 2 - 4.5)), plank, Enum.Material.WoodPlanks)
+	for i = -2, 2 do
+		local post = K.part(model, "PierPost", V(0.7, 4, 0.7), cf * CFrame.new(i * length / 4.4, h + 2, 4.6), rgb(140, 100, 70), Enum.Material.Wood, { canCollide = false })
+		if i % 2 == 0 then
+			local bulb = K.ball(model, "PierLight", 1, post.CFrame.Position + V(0, 2.3, 0), rgb(255, 230, 160), NEON, { canCollide = false })
+			K.light(bulb, rgb(255, 220, 150), 16, 0.8)
+		end
+	end
+	-- string lights along the inner edge
+	K.beam(model, "StringLights", (cf * CFrame.new(-length / 2, h + 4.2, 4.6)).Position, (cf * CFrame.new(length / 2, h + 4.2, 4.6)).Position, 0.18, C.Yellow, NEON, { canCollide = false, shadow = false })
+	local edge = center + tan * (rampSide * (length / 2 + 0.5)) + V(0, h, 0)
+	K.ramp(model, "Ramp", edge, tan * rampSide, 13, 6, plank, Enum.Material.WoodPlanks)
+	local padPos = center - out * 8 - tan * (rampSide * length * 0.25)
+	local pad = K.part(model, "BouncePad", V(0.6, 5, 5), CFrame.new(padPos + V(0, 0.3, 0)) * K.ROT_UP, C.Cyan, NEON, { shape = K.CYL })
+	pad:SetAttribute("BouncePower", 78)
+	K.tag(pad, "Bounce")
+	K.part(model, "BounceRing", V(0.5, 6.2, 6.2), CFrame.new(padPos + V(0, 0.2, 0)) * K.ROT_UP, rgb(255, 255, 255), Enum.Material.SmoothPlastic, { shape = K.CYL, canCollide = false })
+end
+
+local function beachChair(model, pos, faceDeg, color)
+	local cf = CFrame.new(pos) * CFrame.Angles(0, math.rad(-faceDeg - 90), 0)
+	K.part(model, "ChairSeat", V(2.2, 0.3, 3), cf * CFrame.new(0, 0.9, 0), color, Enum.Material.Fabric, { canCollide = false })
+	K.part(model, "ChairBack", V(2.2, 0.3, 2.6), cf * CFrame.new(0, 1.7, 1.9) * CFrame.Angles(math.rad(55), 0, 0), color, Enum.Material.Fabric, { canCollide = false })
+	K.part(model, "ChairFrame", V(2.4, 0.8, 0.2), cf * CFrame.new(0, 0.4, -1.4), rgb(240, 240, 240), Enum.Material.Metal, { canCollide = false })
+end
+
+local function surfboard(model, pos, deg, color)
+	K.part(model, "Surfboard", V(1.8, 7.5, 0.3), CFrame.new(pos + V(0, 3.4, 0)) * CFrame.Angles(0, math.rad(deg), math.rad(8)), color, Enum.Material.SmoothPlastic)
+	K.part(model, "SurfStripe", V(0.4, 7.4, 0.32), CFrame.new(pos + V(0, 3.4, 0)) * CFrame.Angles(0, math.rad(deg), math.rad(8)), rgb(255, 255, 255), Enum.Material.SmoothPlastic, { canCollide = false })
+end
+
+-- a tiki bar section of the defence ring: bamboo counter + thatch skirt
+local function tikiRing(model, o, radius, openings)
+	local parts = K.arcWall(model, "TikiBar", o, radius, 3, 2.6, openings, rgb(150, 105, 60), Enum.Material.Wood, { maxSeg = 8 })
+	for _, p in parts do
+		K.part(model, "BarTop", V(p.Size.X + 0.2, 0.35, 3.4), p.CFrame * CFrame.new(0, 1.65, 0), rgb(215, 170, 110), Enum.Material.WoodPlanks, { canCollide = false })
+		K.part(model, "Thatch", V(p.Size.X + 0.2, 1, 0.5), p.CFrame * CFrame.new(0, 0.9, -1.45), rgb(225, 190, 110), Enum.Material.Grass, { canCollide = false, shadow = false })
+	end
+	for deg, half in openings do
+		for _, s in { -1, 1 } do
+			local a = deg + s * math.deg(math.asin((half + 1.3) / radius))
+			tikiTorch(model, P(o, a + s * 3.5, radius))
+		end
+	end
+end
+
+local function beachLayout(model, o, T)
+	-- THE DEFENCE RING: a tiki bar around her beach club, openings on the axes
+	local openings = { [0] = 7, [90] = 7, [180] = 7, [270] = 7 }
+	tikiRing(model, o, 22, openings)
+	-- a dune on every avenue splits each gate's enemies; they pinch back together at the bar
+	local sand = rgb(238, 214, 160)
+	for _, G in GATES do
+		dune(model, P(o, G, 58), 8, sand)
+	end
+	-- perches: two pier decks flanking the sea gate, two lifeguard stations inland
+	pierDeck(model, o, 330, 86, 30, -1)
+	pierDeck(model, o, 30, 86, 30, 1)
+	lifeguardStation(model, o, 135, 64, 1)
+	lifeguardStation(model, o, 225, 64, -1)
+	local bend = { { 0, R - 10 }, { 12, 74 }, { 17, 58 }, { 11, 42 }, { 0, 30 }, { 0, 14 } }
+	local lanes = {}
+	for _, G in GATES do
+		-- the sea gate (east) + the boardwalk gate (west) open from wave 1; bosses rise from the sea
+		local extra = { minWave = if G == 0 or G == 180 then 1 else 3, boss = G == 0 }
+		table.insert(lanes, lane(o, G, bend, extra))
+		table.insert(lanes, lane(o, G, mirrored(bend), extra))
+	end
+	return { lanes = lanes, spawnAngles = { 45, 135, 225, 315 }, spawnRadius = 14 }
+end
+
+local function beachDress(model, o, L)
+	local wood = rgb(185, 135, 90)
+	-- lane paths: boardwalk planks the enemies follow
+	for _, ln in L.lanes do
+		local pts = { P(o, ln.gate, R - 2) }
+		for _, p in ln.points do
+			table.insert(pts, p)
+		end
+		for i = 1, #pts - 1 do
+			strip(model, "Boardwalk", pts[i], pts[i + 1], 6, wood, Enum.Material.WoodPlanks, 0.06)
+		end
+	end
+	-- her beach club: wooden deck, cabana canopy, string lights
+	K.part(model, "ClubDeck", V(0.25, 40, 40), CFrame.new(o + V(0, 0.06, 0)) * K.ROT_UP, rgb(200, 150, 100), Enum.Material.WoodPlanks, { shape = K.CYL, canCollide = false, shadow = false })
+	for _, deg in { 45, 135, 225, 315 } do
+		K.part(model, "CabanaPost", V(0.8, 13, 0.8), CFrame.new(P(o, deg, 9.5, 6.5)), rgb(170, 125, 75), Enum.Material.Wood, { canCollide = false })
+	end
+	for i = 0, 7 do
+		local a = i * 45
+		local cf = CFrame.new(o + V(0, 14.2, 0)) * CFrame.Angles(0, math.rad(a), 0) * CFrame.new(0, 0, -5.5) * CFrame.Angles(math.rad(22), 0, 0)
+		K.part(model, "Thatch", V(8.6, 0.5, 12), cf, rgb(225, 190, 110):Lerp(rgb(200, 160, 90), (i % 2) * 0.5), Enum.Material.Grass, { canCollide = false })
+	end
+	local topper = K.ball(model, "CabanaTop", 2.4, o + V(0, 16.6, 0), C.Cyan, NEON, { canCollide = false })
+	K.light(topper, rgb(255, 230, 180), 30, 1.4)
+	for _, deg in { 45, 135, 225, 315 } do
+		local a, b = P(o, deg, 9.5, 12), P(o, deg + 90, 9.5, 12)
+		K.beam(model, "StringLights", a, b, 0.15, C.Pink, NEON, { canCollide = false, shadow = false })
+	end
+	-- the lagoon: shallow water lapping in through the sea gate (walk right through it)
+	local lagoonC, lagoonR = P(o, 0, R + 40), 70
+	K.part(model, "Lagoon", V(0.2, lagoonR * 2, lagoonR * 2), CFrame.new(lagoonC + V(0, 0.12, 0)) * K.ROT_UP, rgb(30, 175, 215), Enum.Material.Glass, { shape = K.CYL, canCollide = false, shadow = false, transparency = 0.25 })
+	K.part(model, "WetSand", V(0.15, lagoonR * 2 + 7, lagoonR * 2 + 7), CFrame.new(lagoonC + V(0, 0.07, 0)) * K.ROT_UP, rgb(195, 160, 110), Enum.Material.Sand, { shape = K.CYL, canCollide = false, shadow = false })
+	for i = -3, 3 do
+		local a = math.rad(180 + i * 11)
+		local p1 = lagoonC + V(math.cos(a - 0.08) * (lagoonR + 0.6), 0, math.sin(a - 0.08) * (lagoonR + 0.6))
+		local p2 = lagoonC + V(math.cos(a + 0.08) * (lagoonR + 0.6), 0, math.sin(a + 0.08) * (lagoonR + 0.6))
+		local foam = strip(model, "Foam", p1, p2, 1.1, rgb(255, 255, 255), Enum.Material.SmoothPlastic, 0.18)
+		foam:SetAttribute("BobAmp", 0.06)
+		K.tag(foam, "Bob")
+	end
+	-- beach life between the lanes: umbrellas, towels, chairs, a volleyball court
+	local colors = { C.Pink, C.Cyan, C.Yellow, C.Orange }
+	for k, deg in { 38, 52, 128, 142, 218, 232 } do
+		local r = if k % 2 == 0 then 44 else 50
+		umbrella(model, P(o, deg, r), colors[k % 4 + 1])
+		towel(model, P(o, deg + 3, r - 4), math.rad(deg), colors[(k + 1) % 4 + 1])
+		beachChair(model, P(o, deg - 4, r - 3), deg + 180, colors[(k + 2) % 4 + 1])
+	end
+	-- volleyball court on the north-east sand
+	local court = P(o, 315, 50)
+	local cdir = (court - o).Unit
+	local ctan = V(-cdir.Z, 0, cdir.X)
+	for _, s in { -1, 1 } do
+		K.part(model, "NetPost", V(0.5, 8, 0.5), CFrame.new(court + ctan * (s * 8) + V(0, 4, 0)), rgb(250, 250, 250), Enum.Material.Metal)
+	end
+	K.part(model, "Net", V(16, 2.4, 0.1), CFrame.lookAt(court + V(0, 6.6, 0), court + V(0, 6.6, 0) + cdir), rgb(255, 255, 255), Enum.Material.Fabric, { canCollide = false, transparency = 0.35 })
+	K.ball(model, "BeachBall", 2, court + cdir * 4 + V(0, 1, 0), C.Pink, Enum.Material.SmoothPlastic, { canCollide = false })
+	for _, s in { -1, 1 } do
+		strip(model, "CourtLine", court + ctan * (s * 8) - cdir * 9, court + ctan * (s * 8) + cdir * 9, 0.3, rgb(255, 255, 255), Enum.Material.SmoothPlastic, 0.08)
+	end
+	-- sandcastles + surfboards on the south-west dunes
+	sandcastle(model, P(o, 200, 76))
+	sandcastle(model, P(o, 160, 78))
+	for i, deg in { 112, 116, 120 } do
+		surfboard(model, P(o, deg, 90), deg + 90, colors[i])
+	end
+	-- palms around the rim (clear of the avenues)
+	for q = 0, 3 do
+		for k, d in { 24, 36, 56, 66 } do
+			local deg = q * 90 + d
+			-- (no palms by the pier decks: they'd box in the strip behind the ramps)
+			if not (q == 0 and d <= 56) and not (q == 3 and d >= 36) then
+				K.palm(model, P(o, deg, 90 - (k % 2) * 3), (P(o, deg, 1) - o).Unit * -0.35, 6 + (k % 2))
+			end
+		end
+	end
+	-- tiki torches + crates at the land gate (west) boardwalk entrance
+	crate(model, P(o, 196, 84), 0.3)
+	crate(model, P(o, 164, 84), -0.4)
+	-- outside: ocean to the east, the beach + palm forest to the west, islands, a lighthouse
+	outerGround(model, o, 255, rgb(40, 150, 210), Enum.Material.SmoothPlastic, -1.2)
+	K.part(model, "BeachLand", V(2, 300, 300), CFrame.new(o + V(-95, -1.05, 0)) * K.ROT_UP, rgb(232, 210, 150), Enum.Material.Sand, { shape = K.CYL, canCollide = false, shadow = false })
+	K.part(model, "Shallows", V(2, 316, 316), CFrame.new(o + V(-95, -1.15, 0)) * K.ROT_UP, rgb(110, 210, 230), Enum.Material.SmoothPlastic, { shape = K.CYL, canCollide = false, shadow = false })
+	for i = 0, 9 do
+		local deg = 110 + i * 14
+		K.palm(model, P(o, deg, 120 + (i % 3) * 14, -1), V(math.cos(i), 0, math.sin(i)) * 0.4, 7 + i % 3)
+	end
+	for _, isle in { { 20, 175, 22 }, { -35, 205, 16 }, { 55, 215, 12 } } do
+		-- a sand dome mostly under the water line
+		local size = isle[3] * 2.4
+		local top = P(o, isle[1], isle[2], -1.2 + isle[3] * 0.22)
+		K.ball(model, "Island", size, top - V(0, size / 2, 0), rgb(232, 210, 150), Enum.Material.Sand, { canCollide = false, shadow = false })
+		K.palm(model, top - V(0, 0.4, 0), V(0.3, 0, 0.2), 6)
+	end
+	-- lighthouse on a rock
+	local lh = P(o, 62, 150, -1)
+	K.part(model, "LighthouseRock", V(18, 6, 16), CFrame.new(lh + V(0, 2, 0)), rgb(110, 105, 100), Enum.Material.Rock, { canCollide = false })
+	for i = 0, 5 do
+		K.part(model, "Lighthouse", V(4, 7 - i * 0.3, 7 - i * 0.3), CFrame.new(lh + V(0, 8.5 + i * 4, 0)) * K.ROT_UP, if i % 2 == 0 then rgb(250, 250, 250) else rgb(230, 60, 60), Enum.Material.SmoothPlastic, { shape = K.CYL, canCollide = false })
+	end
+	local lamp = K.ball(model, "LighthouseLamp", 4, lh + V(0, 33, 0), rgb(255, 245, 190), NEON, { canCollide = false })
+	K.light(lamp, rgb(255, 240, 180), 40, 1.5)
+	-- a sailboat drifting off the sea gate
+	local boat = P(o, 8, 160, -1)
+	K.part(model, "Hull", V(6, 3, 18), CFrame.lookAt(boat, boat + V(1, 0, 0.3)) * CFrame.new(0, 1, 0), rgb(250, 250, 250), Enum.Material.SmoothPlastic, { canCollide = false })
+	K.part(model, "Mast", V(0.5, 20, 0.5), CFrame.new(boat + V(0, 12, 0)), rgb(200, 170, 130), Enum.Material.Wood, { canCollide = false })
+	K.part(model, "Sail", V(0.2, 16, 9), CFrame.lookAt(boat + V(0, 12, 0), boat + V(1, 12, 0.3)) * CFrame.new(0, 0, 4.6) * CFrame.Angles(0, math.rad(90), 0), C.Pink, Enum.Material.Fabric, { canCollide = false, class = "WedgePart" })
+end
+
+----------------------------------------------------------------------
 -- themes
 ----------------------------------------------------------------------
 local THEMES = {}
@@ -582,33 +826,15 @@ THEMES.NeonPark = {
 }
 
 THEMES.BeachParty = {
-	floor = rgb(240, 220, 160), floorMat = Enum.Material.Sand,
-	plaza = rgb(195, 145, 95), plazaMat = Enum.Material.WoodPlanks,
+	floor = rgb(240, 220, 165), floorMat = Enum.Material.Sand,
+	plaza = rgb(200, 150, 100), plazaMat = Enum.Material.WoodPlanks, plazaRadius = 20,
 	stage = rgb(255, 230, 150), rim = C.Cyan,
-	wall = rgb(165, 115, 75), trim = C.Cyan, wallMat = Enum.Material.WoodPlanks, wallHeight = 9,
+	wall = rgb(190, 145, 95), trim = C.Cyan, wallMat = Enum.Material.WoodPlanks, wallHeight = 10,
+	tunnel = rgb(120, 85, 55), tunnelMat = Enum.Material.WoodPlanks,
 	path = rgb(185, 135, 90), pathMat = Enum.Material.WoodPlanks,
 	gate = rgb(150, 100, 60), gateMat = Enum.Material.Wood, gateGlow = C.Cyan,
-	dress = function(model, o)
-		local colors = { C.Pink, C.Cyan, C.Yellow, C.Orange }
-		for d, a in DIAGONALS do
-			K.palm(model, at(o, a + 0.18, 48), V(math.cos(a), 0, math.sin(a)) * 0.4, 6)
-			K.palm(model, at(o, a - 0.22, 76), V(-math.cos(a), 0, -math.sin(a)) * 0.3, 7)
-			umbrella(model, at(o, a, 36), colors[d])
-			towel(model, at(o, a + 0.12, 32), a, colors[(d % 4) + 1])
-			towel(model, at(o, a - 0.12, 32), a + 0.2, colors[((d + 1) % 4) + 1])
-			if d % 2 == 0 then
-				sandcastle(model, at(o, a, 60))
-			else
-				lifeguardTower(model, at(o, a, 66), o)
-			end
-			-- a shallow tide pool + beach ball
-			K.part(model, "Tide", V(0.15, 14, 14), CFrame.new(at(o, a, 84, 0.08)) * K.ROT_UP, rgb(110, 210, 255), Enum.Material.Glass, { shape = K.CYL, transparency = 0.3, canCollide = false })
-			K.ball(model, "BeachBall", 2, at(o, a + 0.25, 44, 1), colors[((d + 2) % 4) + 1])
-			for _, off in { -0.12, 0.12 } do
-				tikiTorch(model, at(o, a + off, R - 6))
-			end
-		end
-	end,
+	layout = beachLayout,
+	dress = beachDress,
 }
 
 local STORES = {

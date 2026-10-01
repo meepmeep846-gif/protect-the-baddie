@@ -116,6 +116,12 @@ class Obstacle:
         ys = [c[1] - ground for c in cs]
         self.bottom, self.top = min(ys), max(ys)
         self.poly = hull([(c[0], c[2]) for c in cs])
+        r = part["r"]
+        if part["shape"] == "Cylinder" and abs(r[1]) > 0.99:
+            # upright cylinder (axis = local X pointing up): a 12-gon, not its bounding square
+            rad = min(part["s"][1], part["s"][2]) / 2
+            cx, cz = part["p"][0], part["p"][2]
+            self.poly = [(cx + rad * math.cos(k * math.pi / 6), cz + rad * math.sin(k * math.pi / 6)) for k in range(12)]
         xs = [q[0] for q in self.poly]
         zs = [q[1] for q in self.poly]
         self.cx, self.cz = (min(xs) + max(xs)) / 2, (min(zs) + max(zs)) / 2
@@ -236,7 +242,27 @@ def check_arena(nav, dump, report):
     if not seen:
         errors.append("player spawn 1 is inside a wall (connectivity check)")
     elif pockets > 60:
-        warns.append(f"{pockets} sq studs of floor are walled off from the spawn")
+        # group the unreachable cells into regions and say where they are
+        rest = free - seen
+        regions = []
+        while rest:
+            cell = rest.pop()
+            q, region = deque([cell]), [cell]
+            while q:
+                x, z = q.popleft()
+                for n in ((x + 1, z), (x - 1, z), (x, z + 1), (x, z - 1)):
+                    if n in rest:
+                        rest.remove(n)
+                        region.append(n)
+                        q.append(n)
+            regions.append(region)
+        regions.sort(key=len, reverse=True)
+        where = []
+        for reg in regions[:3]:
+            cx = sum(c[0] for c in reg) / len(reg)
+            cz = sum(c[1] for c in reg) / len(reg)
+            where.append(f"{len(reg)} at {math.degrees(math.atan2(cz, cx)) % 360:.0f} deg r {math.hypot(cx, cz):.0f}")
+        warns.append(f"{pockets} sq studs of floor are walled off from the spawn ({'; '.join(where)})")
     for i, sp in enumerate(nav["spawns"]):
         c = (round(sp[0] - ox), round(sp[2] - oz))
         if c not in seen:
