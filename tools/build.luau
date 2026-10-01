@@ -9,6 +9,7 @@ local roblox = require("@lune/roblox")
 local process = require("@lune/process")
 local luau = require("@lune/luau")
 local Env = require("./lib/env")
+local serde = require("@lune/serde")
 
 local PLACE = "badie.rblx.rbxl"
 local SRC = "src"
@@ -65,13 +66,39 @@ local function sync(game)
 			end
 		end
 	end
+	-- a new src/<path>/Name.luau becomes a new ModuleScript when its parent exists in the place
+	local function create(p)
+		local rel = string.sub(p, #SRC + 2, -6)
+		if string.find(rel, "%.server$") or string.find(rel, "%.client$") then
+			error("creating Scripts/LocalScripts is not supported, add them in Studio: " .. p)
+		end
+		local parts = string.split(rel, "/")
+		local parent = game:GetService(parts[1])
+		for i = 2, #parts - 1 do
+			parent = parent and parent:FindFirstChild(parts[i])
+		end
+		if not parent then
+			error("src file has no matching script or parent in the place: " .. p)
+		end
+		local src = fs.readFile(p)
+		local ok, err = pcall(luau.compile, src)
+		if not ok then
+			error("syntax error in " .. p .. ": " .. tostring(err))
+		end
+		local m = roblox.Instance.new("ModuleScript")
+		m.Name = parts[#parts]
+		m.Source = src
+		m.Parent = parent
+		changed += 1
+		print("  created " .. m:GetFullName())
+	end
 	local function walk(dir)
 		for _, name in fs.readDir(dir) do
 			local p = dir .. "/" .. name
 			if fs.isDir(p) then
 				walk(p)
 			elseif not known[p] then
-				error("src file has no matching script in the place: " .. p)
+				create(p)
 			end
 		end
 	end
@@ -109,6 +136,30 @@ local function bake(game)
 	end
 	built.Arenas.Parent = world
 	print("baked World.Arenas: " .. #world.Arenas:GetDescendants() .. " instances")
+	-- the arena tables (lanes, spawns) for tools/validate.py
+	local function v3(v)
+		return { v.X, v.Y, v.Z }
+	end
+	local nav = {}
+	for _, a in MapBuilder.arenas do
+		local entry = { name = a.model.Name, mapId = a.mapId, origin = v3(a.origin), radius = a.radius, gates = {}, spawns = {}, lanes = {} }
+		for _, g in a.gates do
+			table.insert(entry.gates, v3(g))
+		end
+		for _, cf in a.spawns do
+			table.insert(entry.spawns, v3(cf.Position))
+		end
+		for _, ln in a.lanes do
+			local pts = {}
+			for _, p in ln.points do
+				table.insert(pts, v3(p))
+			end
+			table.insert(entry.lanes, { gate = ln.gate, spawn = v3(ln.spawn), points = pts, minWave = ln.minWave or 1, boss = ln.boss == true, length = ln.length })
+		end
+		table.insert(nav, entry)
+	end
+	fs.writeDir("tools/out")
+	fs.writeFile("tools/out/nav.json", serde.encode("json", nav, true))
 	return MapBuilder, sandbox
 end
 

@@ -16,6 +16,7 @@ local Progression = require(Systems.Progression)
 local MapBuilder = require(Systems.MapBuilder)
 local Models = require(Shared.Models)
 local Guard = require(Systems.Parent.Lib.Guard)
+local ArenaNav = require(Systems.Parent.Lib.ArenaNav)
 
 local Matches = {}
 Matches.MatchEnded = Util.Signal()
@@ -27,6 +28,8 @@ local nextId = 0
 local STAGE_RADIUS = 6.5
 local SAMPLE_HEIGHTS = { -0.6, 0, 0.6 }
 local DEATH_TIME = 0.9 -- enemy corpses stay this long for the client death animation
+local ELEVATED = 4.5 -- players standing this high above the arena floor are out of melee reach
+local STUCK_CHECK = 1.6 -- seconds between "is this enemy actually getting anywhere?" checks
 
 local function now()
 	return os.clock()
@@ -48,6 +51,17 @@ local function aliveCharacter(player)
 	return nil
 end
 Matches.aliveCharacter = aliveCharacter
+
+local function playerPositions(match)
+	local out = {}
+	for _, p in match.playerList do
+		local _, _, root = aliveCharacter(p)
+		if root then
+			table.insert(out, root.Position)
+		end
+	end
+	return out
+end
 
 function Matches.getMatch(player)
 	return playerMatch[player]
@@ -679,7 +693,7 @@ onEnemyDied = function(match, e)
 	end)
 end
 
-spawnEnemy = function(match, id, isBoss, atPosition, allowElite)
+spawnEnemy = function(match, id, isBoss, atPosition, allowElite, lane)
 	local def = if isBoss then Config.Bosses[id] else Config.Enemies[id]
 	if not def or not match.alive then
 		return nil
@@ -695,8 +709,9 @@ spawnEnemy = function(match, id, isBoss, atPosition, allowElite)
 	local model, hum, root = Models.enemy(def.Model, if elite then E.Scale else 1)
 	local pos = atPosition
 	if not pos then
-		local gate = arena.gates[math.random(#arena.gates)]
-		pos = gate + Vector3.new(math.random(-40, 40) / 10, 0, math.random(-40, 40) / 10)
+		-- out of a spawn tunnel (never next to a player), along one of the arena's lanes
+		lane = lane or ArenaNav.pickLane(arena, wave, isBoss, playerPositions(match))
+		pos = ArenaNav.spawnPoint(lane)
 	end
 	local rootH = model:GetAttribute("RootHeight") or 3
 	local lookAt = Vector3.new(arena.origin.X + 0.01, pos.Y + rootH, arena.origin.Z)
@@ -775,6 +790,9 @@ spawnEnemy = function(match, id, isBoss, atPosition, allowElite)
 		reach = math.max(bbSize.X, bbSize.Z) * 0.5,
 		lastHitBy = nil,
 		dead = false,
+		route = lane, -- lane being walked (ArenaNav); nil = straight at the Baddie
+		wp = 1,
+		needRoute = lane == nil, -- dropped somewhere (summon / split): find a lane point first
 	}
 	model.Parent = arena.enemiesFolder
 	CollectionService:AddTag(model, "Enemy")
@@ -841,9 +859,11 @@ local function bossAbility(match, e, targets)
 	elseif def.Ability == "Charge" then
 		e.windupUntil = t + 1.1
 		e.model:SetAttribute("Windup", true)
-		local dir = Util.flat(origin - pos)
+		-- aim the warning where it will actually run: its next lane point, else straight at her
+		local aim = (e.route and e.route.points[e.wp]) or origin
+		local dir = Util.flat(aim - pos)
 		dir = if dir.Magnitude > 0.1 then dir.Unit else Vector3.new(0, 0, 1)
-		fireMatch(match, "FX", "Telegraph", Vector3.new(pos.X, origin.Y, pos.Z), dir, math.min(90, Util.flat(origin - pos).Magnitude + 10), 9, 1.1)
+		fireMatch(match, "FX", "Telegraph", Vector3.new(pos.X, origin.Y, pos.Z), dir, math.min(90, Util.flat(aim - pos).Magnitude + 10), 9, 1.1)
 		fireMatch(match, "FX", "Roar", pos, def.Family)
 	elseif def.Ability == "Bombs" then
 		local spots = { origin + Vector3.new(math.random(-6, 6), 0, math.random(-6, 6)) }
@@ -887,6 +907,85 @@ end
 ----------------------------------------------------------------------
 -- AI
 ----------------------------------------------------------------------
+-- static arena geometry only: enemies, player-only barriers and non-collidable decor are skipped
+-- (they don't collide with the Enemies group / RespectCanCollide)
+local navParams = RaycastParams.new()
+navParams.FilterType = Enum.RaycastFilterType.Include
+navParams.RespectCanCollide = true
+navParams.CollisionGroup = "Enemies"
+
+-- can an enemy walk straight from `from` to `to`? (a body-wide sweep at knee-to-chest height)
+local function canWalk(match, from, to, toBaddie, radius)
+	local y = match.arena.origin.Y + 2.5
+	local a = Vector3.new(from.X, y, from.Z)
+	local delta = Vector3.new(to.X, y, to.Z) - a
+	local len = delta.Magnitude - (if toBaddie then STAGE_RADIUS + 2 else 0)
+	if len < 1 then
+		return true
+	end
+	navParams.FilterDescendantsInstances = { match.arena.model }
+	local ok, hit = pcall(workspace.Spherecast, workspace, a, radius or 1.4, delta.Unit * len, navParams)
+	if not ok then
+		hit = workspace:Raycast(a, delta.Unit * len, navParams)
+	end
+	return hit == nil
+end
+
+-- how high above the arena floor a player is standing (perches, ramps, the stage)
+local function standingHeight(match, root)
+	navParams.FilterDescendantsInstances = { match.arena.model }
+	local hit = workspace:Raycast(root.Position, Vector3.new(0, -40, 0), navParams)
+	return if hit then hit.Position.Y - match.arena.origin.Y else 0
+end
+
+-- (re)join the arena's lanes from wherever the enemy is now
+local function reroute(match, e, pos)
+	local radius = if e.boss then ArenaNav.WIDE - 1 else 1.4
+	e.route, e.wp = ArenaNav.entry(match.arena, pos, function(a, b, toBaddie)
+		return canWalk(match, a, b, toBaddie, radius)
+	end, nil, e.boss)
+	e.needRoute = false
+	e.chasing = false
+end
+
+-- an enemy that made no progress for STUCK_CHECK seconds
+local function onStuck(match, e, targetKey, pos, t)
+	if targetKey ~= nil then
+		-- that player / decoy is behind a wall: forget them for a bit (the decoy for good) and
+		-- go back to her
+		e.ignore = e.ignore or {}
+		e.ignore[targetKey] = if targetKey == "decoy" and match.decoy then match.decoy.untilT else t + 4
+		e.needRoute = true
+		return
+	end
+	e.stuck = (e.stuck or 0) + 1
+	if e.stuck < 3 then
+		e.needRoute = true -- maybe a lane point it can actually see
+		return
+	end
+	-- last resort, so one wedged enemy can never stall a wave: hop to its next lane point
+	e.stuck = 0
+	local origin = match.arena.origin
+	local goal = ArenaNav.goal(e, pos, match.arena)
+	if not goal then
+		local lane, i = ArenaNav.entry(match.arena, pos, nil, nil, e.boss)
+		if lane then
+			e.route, e.wp = lane, i
+			goal = lane.points[i]
+		end
+	end
+	if not goal then
+		local away = Util.flat(pos - origin)
+		away = if away.Magnitude > 0.1 then away.Unit else Vector3.new(0, 0, 1)
+		goal = origin + away * (STAGE_RADIUS + 6)
+	end
+	local rootH = e.model:GetAttribute("RootHeight") or 3
+	local to = Vector3.new(goal.X, origin.Y + rootH, goal.Z)
+	fireMatch(match, "FX", "Blink", pos, to)
+	e.root.CFrame = CFrame.lookAt(to, Vector3.new(origin.X + 0.01, to.Y, origin.Z))
+	e.stopped = true
+end
+
 local function pizzaExplode(match, e)
 	e.selfDestruct = true
 	local pos = e.root.Position
@@ -950,7 +1049,7 @@ local function aiStep(match)
 	for _, p in match.playerList do
 		local _, hum, root = aliveCharacter(p)
 		if root and playerMatch[p] == match then
-			table.insert(targets, { player = p, hum = hum, root = root })
+			table.insert(targets, { player = p, hum = hum, root = root, high = standingHeight(match, root) > ELEVATED })
 		end
 	end
 
@@ -977,6 +1076,7 @@ local function aiStep(match)
 		end
 		if downed then
 			e.hum.WalkSpeed = 0
+			e.watchT = nil
 			continue
 		end
 		-- Ice Queen: frozen solid (no moving, no attacking)
@@ -987,6 +1087,7 @@ local function aiStep(match)
 				e.hum:MoveTo(pos)
 			end
 			e.hum.WalkSpeed = 0
+			e.watchT = nil
 			continue
 		elseif e.frozen then
 			e.frozen = false
@@ -1020,6 +1121,7 @@ local function aiStep(match)
 			if t < e.windupUntil then
 				e.hum.WalkSpeed = 0
 				e.hum:MoveTo(pos)
+				e.watchT = nil
 				continue
 			end
 			e.windupUntil = nil
@@ -1070,7 +1172,15 @@ local function aiStep(match)
 		-- pick a target: nearby player (they get distracted) or the Baddie
 		local aggro = (if e.boss then 14 else 9) + e.reach
 		local target = nil
+		local ignore = e.ignore
 		for _, tg in targets do
+			-- players up on a perch are out of melee reach (spitters + flyers still go for them)
+			if tg.high and not traits.Ranged and not traits.Flyer then
+				continue
+			end
+			if ignore and (ignore[tg.player] or 0) > t then
+				continue
+			end
 			local d = Util.flat(tg.root.Position - pos).Magnitude
 			if d < aggro then
 				aggro = d
@@ -1085,6 +1195,7 @@ local function aiStep(match)
 			and not e.boss
 			and decoy ~= nil
 			and t < decoy.untilT
+			and not (ignore and (ignore.decoy or 0) > t)
 			and Util.flat(decoy.pos - pos).Magnitude < decoy.radius
 		if target then
 			targetPos = target.root.Position
@@ -1098,6 +1209,18 @@ local function aiStep(match)
 		end
 		local flatDelta = Util.flat(targetPos - pos)
 		local dist = flatDelta.Magnitude
+
+		-- heading for her: walk the arena's lanes around walls instead of beelining
+		local targetKey = if target then target.player elseif onDecoy then "decoy" else nil
+		local moveGoal = nil
+		if targetKey == nil then
+			if e.needRoute or e.chasing then
+				reroute(match, e, pos)
+			end
+			moveGoal = ArenaNav.goal(e, pos, match.arena)
+		else
+			e.chasing = true
+		end
 
 		-- charge trait (regular enemies)
 		local charge = traits.Charge
@@ -1114,9 +1237,11 @@ local function aiStep(match)
 		local blink = traits.Blink
 		if blink and dist > reach + 6 and t - e.lastSpecial >= blink.Every then
 			e.lastSpecial = t
-			local step = math.min(blink.Distance, dist - reach - 3)
-			if step > 3 then
-				local dir = flatDelta.Unit
+			-- blink along the lane (never through a wall)
+			local aimDelta = Util.flat((moveGoal or targetPos) - pos)
+			local step = math.min(blink.Distance, if moveGoal then aimDelta.Magnitude else dist - reach - 3)
+			if step > 3 and aimDelta.Magnitude > 0.1 and canWalk(match, pos, pos + aimDelta.Unit * step) then
+				local dir = aimDelta.Unit
 				local newPos = pos + dir * step
 				fireMatch(match, "FX", "Blink", pos, newPos)
 				e.root.CFrame = CFrame.lookAt(newPos, newPos + dir)
@@ -1124,10 +1249,14 @@ local function aiStep(match)
 				pos = newPos
 				flatDelta = Util.flat(targetPos - pos)
 				dist = flatDelta.Magnitude
+				if moveGoal then
+					moveGoal = ArenaNav.goal(e, pos, match.arena)
+				end
 			end
 		end
 
 		if dist <= reach then
+			e.watchT = nil
 			if not e.stopped then
 				e.stopped = true
 				e.hum:MoveTo(pos)
@@ -1158,13 +1287,25 @@ local function aiStep(match)
 				end
 			end
 		else
-			local targetKey = if target then target.player elseif onDecoy then "decoy" else nil
-			if e.stopped or e.lastTarget ~= targetKey or t - e.lastMove > 0.6 then
+			local goal = moveGoal or (targetPos - flatDelta.Unit * (reach * 0.6))
+			if e.stopped or e.lastTarget ~= targetKey or e.lastGoal ~= moveGoal or t - e.lastMove > 0.6 then
 				e.stopped = false
 				e.lastTarget = targetKey
+				e.lastGoal = moveGoal
 				e.lastMove = t
-				local goal = targetPos - flatDelta.Unit * (reach * 0.6)
 				e.hum:MoveTo(Vector3.new(goal.X, groundY, goal.Z))
+			end
+			-- stuck watchdog: walls, corners, other geometry the lane didn't plan for
+			if not e.watchT then
+				e.watchT, e.watchPos = t, pos
+			elseif t - e.watchT >= STUCK_CHECK then
+				local moved = Util.flat(pos - e.watchPos).Magnitude
+				if moved < 1.2 and speed > 2 then
+					onStuck(match, e, targetKey, pos, t)
+				elseif moved > 3 then
+					e.stuck = 0
+				end
+				e.watchT, e.watchPos = t, e.root.Position
 			end
 		end
 	end
@@ -1234,10 +1375,10 @@ local function runWave(match)
 			i += 1
 			local def = if entry.boss then nil else Config.Enemies[entry.id]
 			local n = if def and def.Swarm then def.Swarm else 1
-			local gate = match.arena.gates[math.random(#match.arena.gates)]
+			local lane = ArenaNav.pickLane(match.arena, match.wave, entry.boss, playerPositions(match))
 			for k = 1, n do
-				local pos = if n > 1 then gate + Vector3.new(math.cos(k * 2.1) * 3, 0, math.sin(k * 2.1) * 3) else nil
-				local ok, err = pcall(spawnEnemy, match, entry.id, entry.boss, pos, true)
+				local pos = if n > 1 then lane.spawn + Vector3.new(math.cos(k * 2.1) * 3, 0, math.sin(k * 2.1) * 3) else nil
+				local ok, err = pcall(spawnEnemy, match, entry.id, entry.boss, pos, true, lane)
 				if not ok then
 					warn("[Matches] spawn failed: " .. tostring(err))
 				end

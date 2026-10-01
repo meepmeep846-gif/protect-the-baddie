@@ -1,68 +1,159 @@
 -- ArenaBuilder: one round arena per match slot, dressed as one of the 5 maps.
--- Every theme shares the same skeleton (radius, 4 gates on the axes, spawn spots, the Baddie's
--- stage in the middle) so the enemy AI and the cutscenes work everywhere; only the look and the
--- props change. Props stay on the diagonals so the gate -> Baddie lanes are always clear.
+-- Shared skeleton (every map): a floor disc of radius R, an outer wall with 4 gate openings on
+-- the axes, a spawn tunnel behind every gate (enemies appear inside it; an invisible
+-- player-only barrier keeps players out, so nobody can camp a spawn), an invisible boundary
+-- above the wall, and the Baddie's stage in the middle ("Stage" must stay a direct child: the
+-- intro cutscene looks for it).
+-- Each theme adds its own LAYOUT (defence ring, cover, perches, ramps, bounce pads) and returns
+-- the enemy LANES through it (see Lib/ArenaNav): enemies walk lane points with Humanoid:MoveTo,
+-- so every lane segment must stay clear of collidable geometry (tools/validate.py checks it).
+-- Players standing more than 4.5 studs up are out of melee reach (Matches.ELEVATED).
 local CollectionService = game:GetService("CollectionService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Config = require(Shared.Config)
 local K = require(script.Parent.BuildKit)
+local ArenaNav = require(script.Parent.ArenaNav)
 
 local ArenaBuilder = {}
 
 local V, rgb, C, NEON = K.V, K.rgb, K.C, K.NEON
-local R = 98 -- arena radius
+local R = 98 -- arena radius (outer wall centre line)
+local GATE_HALF = 9 -- half width of a gate opening / spawn tunnel
+local TUNNEL = 26 -- tunnel depth behind the wall line
+local SPAWN_DEPTH = 15 -- enemies appear this far behind the wall line
 ArenaBuilder.RADIUS = R
+ArenaBuilder.BARRIER_GROUP = "ArenaBarrier" -- collides with players, not with the Enemies group
+
+local GATES = { 0, 90, 180, 270 }
 
 local function at(o, angle, radius, y)
 	return o + V(math.cos(angle) * radius, y or 0, math.sin(angle) * radius)
 end
 
+-- degrees version (layouts are written in degrees)
+local function P(o, deg, radius, y)
+	return K.polar(o, deg, radius, y)
+end
+
 -- the 4 diagonal sectors (props go here)
 local DIAGONALS = { math.pi / 4, 3 * math.pi / 4, 5 * math.pi / 4, 7 * math.pi / 4 }
+
+-- a lane from the gate at `G` degrees: `pts` are { degrees relative to the gate, radius }
+local function lane(o, G, pts, extra)
+	local out = { gate = G, spawn = P(o, G, R + SPAWN_DEPTH), points = {} }
+	for _, p in pts do
+		table.insert(out.points, P(o, G + p[1], p[2]))
+	end
+	for k, v in extra or {} do
+		out[k] = v
+	end
+	return out
+end
+
+-- the same lane template mirrored (relative angles negated)
+local function mirrored(pts)
+	local out = {}
+	for _, p in pts do
+		table.insert(out, { -p[1], p[2] })
+	end
+	return out
+end
+
+-- a flat strip on the floor between two points (paths, lane markings)
+local function strip(model, name, a, b, width, color, material, y)
+	local from = V(a.X, (y or 0.05), a.Z)
+	local to = V(b.X, (y or 0.05), b.Z)
+	local len = (to - from).Magnitude
+	return K.part(model, name, V(width, 0.1, len + width * 0.5), CFrame.lookAt((from + to) / 2, to), color, material, { canCollide = false, shadow = false })
+end
 
 ----------------------------------------------------------------------
 -- shared skeleton
 ----------------------------------------------------------------------
+-- a gate in the outer wall + the spawn tunnel behind it
+local function gateHouse(model, o, G, T)
+	local H = T.wallHeight or 12
+	local a = math.rad(G)
+	local dir = V(math.cos(a), 0, math.sin(a))
+	local tan = V(-dir.Z, 0, dir.X)
+	local base = o + dir * R
+	local function at2(d, x, y)
+		return base + dir * d + tan * x + V(0, y, 0)
+	end
+	local along = function(p)
+		return CFrame.lookAt(p, p + dir)
+	end
+	local width = GATE_HALF * 2
+	local tunnelMat = T.tunnelMat or T.wallMat or Enum.Material.Concrete
+	local tunnelColor = T.tunnel or T.wall:Lerp(Color3.new(0, 0, 0), 0.35)
+	-- tunnel: floor, side walls, roof, back wall
+	K.part(model, "TunnelFloor", V(width + 6, 1, TUNNEL + 3), along(at2(TUNNEL / 2 - 1, 0, -0.5)), T.path or T.floor, T.pathMat or T.floorMat)
+	for _, side in { -1, 1 } do
+		K.part(model, "TunnelWall", V(3, H + 4, TUNNEL), along(at2(TUNNEL / 2 + 1, side * (GATE_HALF + 1.5), (H + 4) / 2)), tunnelColor, tunnelMat)
+	end
+	K.part(model, "TunnelRoof", V(width + 6, 1.5, TUNNEL), along(at2(TUNNEL / 2 + 1, 0, H + 4.75)), tunnelColor, tunnelMat)
+	K.part(model, "TunnelBack", V(width + 6, H + 4, 1.5), along(at2(TUNNEL + 1.5, 0, (H + 4) / 2)), tunnelColor, tunnelMat)
+	-- spawn pad: a glowing ring where enemies appear, lit so you can see them coming
+	local pad = K.part(model, "SpawnPad", V(0.2, 11, 11), CFrame.new(at2(SPAWN_DEPTH, 0, 0.06)) * K.ROT_UP, T.gateGlow, NEON, { shape = K.CYL, canCollide = false, shadow = false, transparency = 0.35 })
+	K.light(pad, T.gateGlow, 20, 1.6)
+	-- gate frame on the arena side
+	for _, side in { -1, 1 } do
+		K.part(model, "GatePillar", V(5, H + 9, 5), along(at2(-0.5, side * (GATE_HALF + 2.5), (H + 9) / 2)), T.gate, T.gateMat or Enum.Material.Slate)
+	end
+	K.part(model, "GateBeam", V(width + 10, 4, 5.4), along(at2(-0.5, 0, H + 7)), T.gate, T.gateMat or Enum.Material.Slate)
+	K.part(model, "GateGlow", V(width + 1, 0.8, 5.6), along(at2(-0.5, 0, H + 4.6)), T.gateGlow, NEON, { canCollide = false, shadow = false })
+	-- the portal veil enemies walk out of
+	K.part(model, "GatePortal", V(width, H + 4, 0.3), along(at2(1.5, 0, (H + 4) / 2)), T.gateGlow, NEON, { transparency = 0.72, canCollide = false, shadow = false })
+	-- hazard chevrons on the threshold: "enemies come out here"
+	for k = -1, 1 do
+		local p = at2(-4, k * 5.5, 0.07)
+		K.part(model, "Chevron", V(3.6, 0.1, 1), CFrame.lookAt(p, p - dir) * CFrame.Angles(0, math.rad(35), 0) * CFrame.new(-1.2, 0, 0), T.gateGlow, NEON, { canCollide = false, shadow = false })
+		K.part(model, "Chevron", V(3.6, 0.1, 1), CFrame.lookAt(p, p - dir) * CFrame.Angles(0, math.rad(-35), 0) * CFrame.new(1.2, 0, 0), T.gateGlow, NEON, { canCollide = false, shadow = false })
+	end
+	-- players can't enter the tunnel (enemies walk straight through: see BARRIER_GROUP)
+	K.blocker(model, "SpawnBarrier", V(width + 2, 70, 1.5), along(at2(3, 0, 35)), ArenaBuilder.BARRIER_GROUP)
+	return P(o, G, R + SPAWN_DEPTH)
+end
+
 local function skeleton(model, o, T)
+	local H = T.wallHeight or 12
 	K.part(model, "Floor", V(4, R * 2 + 6, R * 2 + 6), CFrame.new(o + V(0, -2, 0)) * K.ROT_UP, T.floor, T.floorMat, { shape = K.CYL })
-	K.part(model, "Plaza", V(0.2, 34, 34), CFrame.new(o + V(0, 0.03, 0)) * K.ROT_UP, T.plaza, T.plazaMat, { shape = K.CYL, canCollide = false })
+	K.part(model, "Plaza", V(0.2, (T.plazaRadius or 17) * 2, (T.plazaRadius or 17) * 2), CFrame.new(o + V(0, 0.03, 0)) * K.ROT_UP, T.plaza, T.plazaMat, { shape = K.CYL, canCollide = false })
 	K.part(model, "StageRim", V(1, 13, 13), CFrame.new(o + V(0, 0.45, 0)) * K.ROT_UP, T.rim, NEON, { shape = K.CYL })
 	K.part(model, "Stage", V(1.1, 12, 12), CFrame.new(o + V(0, 0.5, 0)) * K.ROT_UP, T.stage, Enum.Material.Marble, { shape = K.CYL })
-	K.ringWalls(model, o, R, T.wallHeight or 12, 3, 40, T.wall, T.trim, true, T.wallMat)
-
+	local gaps = {}
+	for _, g in GATES do
+		gaps[g] = GATE_HALF
+	end
+	K.arcWall(model, "Wall", o, R, H, 3, gaps, T.wall, T.wallMat or Enum.Material.SmoothPlastic, { trim = T.trim, maxSeg = 16 })
+	-- nobody leaves the arena: an invisible wall from the top of the real one up to y = 70
+	K.arcWall(model, "Boundary", o + V(0, H, 0), R, 70 - H, 1, gaps, nil, nil, { invisible = true, maxSeg = 40 })
 	local gates = {}
-	for g = 0, 3 do
-		local a = g * math.pi / 2
-		local dir = V(math.cos(a), 0, math.sin(a))
-		local tangent = V(-dir.Z, 0, dir.X)
-		local pathCenter = o + dir * 57.5 + V(0, 0.04, 0)
-		K.part(model, "Path", V(9, 0.2, 77), CFrame.lookAt(pathCenter, pathCenter + dir), T.path, T.pathMat, { canCollide = false })
-		if T.pathEdge then
-			for _, side in { -1, 1 } do
-				K.part(model, "PathEdge", V(0.35, 0.22, 77), CFrame.lookAt(pathCenter, pathCenter + dir) * CFrame.new(side * 4.6, 0.01, 0), T.pathEdge, NEON, { canCollide = false })
-			end
-		end
-		local gatePos = o + dir * (R - 2)
-		local gcf = CFrame.lookAt(gatePos, o)
-		for _, side in { -1, 1 } do
-			K.part(model, "GatePillar", V(4, 18, 4), CFrame.new(gatePos + tangent * 8 * side + V(0, 9, 0)), T.gate, T.gateMat or Enum.Material.Slate)
-		end
-		K.part(model, "GateBeam", V(20, 3, 4), CFrame.lookAt(gatePos + V(0, 19, 0), gatePos + V(0, 19, 0) + dir), T.gate, T.gateMat or Enum.Material.Slate)
-		K.part(model, "GateGlow", V(12, 1, 4.2), CFrame.lookAt(gatePos + V(0, 17, 0), gatePos + V(0, 17, 0) + dir), T.gateGlow, NEON)
-		K.part(model, "GatePortal", V(0.5, 14, 14), gcf * CFrame.new(0, 7.5, -1.5) * K.ROT_FWD, T.gateGlow, NEON, { shape = K.CYL, transparency = 0.4, canCollide = false })
-		table.insert(gates, o + dir * (R - 12))
+	for _, g in GATES do
+		table.insert(gates, gateHouse(model, o, g, T))
 	end
+	return gates
+end
 
+-- player spawn spots (CFrames facing out from the middle)
+local function spawnSpots(o, angles, radius)
 	local spawns = {}
-	for s = 0, 3 do
-		local a = math.pi / 4 + s * math.pi / 2
-		local dir = V(math.cos(a), 0, math.sin(a))
-		local pos = o + dir * 16 + V(0, 3, 0)
-		table.insert(spawns, CFrame.lookAt(pos, pos + dir))
+	for _, deg in angles do
+		local pos = P(o, deg, radius, 3)
+		table.insert(spawns, CFrame.lookAt(pos, pos + (pos - V(o.X, pos.Y, o.Z)).Unit))
 	end
-	return gates, spawns
+	return spawns
+end
+
+-- maps without their own layout: straight lanes down the axes, props on the diagonals
+local function defaultLayout(model, o, T)
+	local lanes = {}
+	for _, G in GATES do
+		table.insert(lanes, lane(o, G, { { 0, R - 8 }, { 0, 30 } }))
+	end
+	return { lanes = lanes, spawnAngles = { 45, 135, 225, 315 }, spawnRadius = 16 }
 end
 
 ----------------------------------------------------------------------
@@ -223,26 +314,271 @@ local function lavaPool(model, pos, radius)
 end
 
 ----------------------------------------------------------------------
+-- NEON PARK pieces
+----------------------------------------------------------------------
+local function bench(model, pos, faceDeg, color)
+	local cf = CFrame.new(pos) * CFrame.Angles(0, math.rad(-faceDeg - 90), 0)
+	K.part(model, "BenchSeat", V(6, 0.4, 1.8), cf * CFrame.new(0, 1.6, 0), rgb(150, 100, 60), Enum.Material.WoodPlanks)
+	K.part(model, "BenchBack", V(6, 1.6, 0.35), cf * CFrame.new(0, 2.6, 0.8) * CFrame.Angles(math.rad(-10), 0, 0), rgb(150, 100, 60), Enum.Material.WoodPlanks)
+	for _, x in { -2.5, 2.5 } do
+		K.part(model, "BenchLeg", V(0.4, 1.6, 1.6), cf * CFrame.new(x, 0.8, 0), color, Enum.Material.Metal)
+	end
+end
+
+local function parkTree(model, pos, height, leaf)
+	K.part(model, "Trunk", V(height, 1.5, 1.5), CFrame.new(pos + V(0, height / 2, 0)) * K.ROT_UP, rgb(105, 75, 55), Enum.Material.Wood, { shape = K.CYL })
+	K.ball(model, "Canopy", 9, pos + V(0, height + 2.5, 0), leaf, Enum.Material.Grass, { canCollide = false })
+	K.ball(model, "Canopy", 6.5, pos + V(2.6, height + 0.8, 1.4), leaf:Lerp(rgb(255, 255, 255), 0.08), Enum.Material.Grass, { canCollide = false })
+	K.ball(model, "Canopy", 6, pos + V(-2.4, height + 1.2, -1.8), leaf:Lerp(rgb(0, 0, 0), 0.08), Enum.Material.Grass, { canCollide = false })
+end
+
+local function flowerBox(model, pos, faceDeg, color)
+	local cf = CFrame.new(pos) * CFrame.Angles(0, math.rad(-faceDeg), 0)
+	K.part(model, "Planter", V(3, 2.2, 8), cf * CFrame.new(0, 1.1, 0), rgb(235, 230, 240), Enum.Material.Concrete)
+	K.part(model, "PlanterSoil", V(2.6, 0.3, 7.6), cf * CFrame.new(0, 2.25, 0), rgb(80, 55, 45), Enum.Material.Ground, { canCollide = false })
+	for i = -1, 1 do
+		K.ball(model, "Bloom", 1.8, (cf * CFrame.new(0, 2.8, i * 2.4)).Position, if i == 0 then color else rgb(255, 245, 250), Enum.Material.SmoothPlastic, { canCollide = false })
+	end
+	K.ball(model, "Bush", 2.4, (cf * CFrame.new(0, 2.7, 3.2)).Position, rgb(70, 165, 85), Enum.Material.Grass, { canCollide = false })
+	K.ball(model, "Bush", 2.4, (cf * CFrame.new(0, 2.7, -3.2)).Position, rgb(70, 165, 85), Enum.Material.Grass, { canCollide = false })
+end
+
+-- raised gazebo deck: a perch (out of melee reach) with a ramp + a bounce pad
+local function gazebo(model, o, deg, radius, rampSide, color)
+	local h = 6.5
+	local center = P(o, deg, radius)
+	local out = (center - o).Unit
+	local tan = V(-out.Z, 0, out.X)
+	local cf = CFrame.lookAt(center, center + out)
+	K.part(model, "DeckBase", V(14, h - 0.6, 14), cf * CFrame.new(0, (h - 0.6) / 2, 0), rgb(235, 225, 240), Enum.Material.Concrete)
+	K.part(model, "Deck", V(15, 0.6, 15), cf * CFrame.new(0, h - 0.3, 0), rgb(150, 105, 70), Enum.Material.WoodPlanks)
+	K.part(model, "DeckTrim", V(15.2, 0.25, 15.2), cf * CFrame.new(0, h - 0.7, 0), color, NEON, { canCollide = false, shadow = false })
+	-- railings on the three sides without the ramp
+	for _, side in { { 0, 1 }, { 0, -1 }, { -rampSide, 0 } } do
+		local off = V(side[1] * 7.2, 0, side[2] * 7.2)
+		local size = if side[1] ~= 0 then V(0.4, 1.3, 15) else V(15, 1.3, 0.4)
+		K.part(model, "Railing", size, cf * CFrame.new(off.X, h + 0.65, off.Z), rgb(255, 255, 255), Enum.Material.Metal)
+	end
+	-- corner posts + a neon canopy (decor only: nobody can get stuck on it)
+	for _, x in { -6.8, 6.8 } do
+		for _, z in { -6.8, 6.8 } do
+			K.part(model, "GazeboPost", V(0.7, 8.5, 0.7), cf * CFrame.new(x, h + 4.25, z), rgb(255, 255, 255), Enum.Material.Metal, { canCollide = false })
+		end
+	end
+	K.part(model, "GazeboRoof", V(2, 17, 17), cf * CFrame.new(0, h + 9, 0) * K.ROT_UP, color:Lerp(rgb(255, 255, 255), 0.25), Enum.Material.SmoothPlastic, { shape = K.CYL, canCollide = false })
+	K.part(model, "GazeboRim", V(0.5, 17.6, 17.6), cf * CFrame.new(0, h + 8.1, 0) * K.ROT_UP, color, NEON, { shape = K.CYL, canCollide = false, shadow = false })
+	local tip = K.ball(model, "GazeboTip", 1.6, (cf * CFrame.new(0, h + 10.6, 0)).Position, color, NEON, { canCollide = false })
+	K.light(tip, color, 26, 1.4)
+	-- ramp down one side (tangential, away from the lanes)
+	local edge = center + tan * (rampSide * 7.5) + V(0, h, 0)
+	K.ramp(model, "Ramp", edge, tan * rampSide, 15, 6, rgb(150, 105, 70), Enum.Material.WoodPlanks)
+	for _, s in { -1, 1 } do
+		K.beam(model, "RampRail", edge + out * (s * 3.1) + V(0, 1.2, 0), edge + tan * (rampSide * 15) + out * (s * 3.1) + V(0, 1.2 - h, 0), 0.3, rgb(255, 255, 255), Enum.Material.Metal, { canCollide = false })
+	end
+	-- bounce pad on the inner side (towards the action)
+	local padPos = center - out * 10.5
+	local pad = K.part(model, "BouncePad", V(0.6, 5, 5), CFrame.new(padPos + V(0, 0.3, 0)) * K.ROT_UP, C.Green, NEON, { shape = K.CYL })
+	pad:SetAttribute("BouncePower", 78)
+	K.tag(pad, "Bounce")
+	K.part(model, "BounceRing", V(0.5, 6.2, 6.2), CFrame.new(padPos + V(0, 0.2, 0)) * K.ROT_UP, rgb(30, 30, 40), Enum.Material.Metal, { shape = K.CYL, canCollide = false })
+end
+
+local function foodTruck(model, pos, faceDeg, color, text)
+	local cf = CFrame.new(pos) * CFrame.Angles(0, math.rad(-faceDeg - 90), 0)
+	K.part(model, "TruckBody", V(14, 7, 6), cf * CFrame.new(0, 4.5, 0), color, Enum.Material.SmoothPlastic)
+	K.part(model, "TruckCab", V(4, 5, 6), cf * CFrame.new(-8.5, 3.5, 0), color:Lerp(rgb(0, 0, 0), 0.2), Enum.Material.SmoothPlastic)
+	K.part(model, "TruckWindow", V(8, 2.6, 0.2), cf * CFrame.new(0.5, 5, -3.05), rgb(255, 240, 200), NEON, { canCollide = false })
+	K.part(model, "TruckAwning", V(9, 0.3, 3), cf * CFrame.new(0.5, 7.2, -4.3) * CFrame.Angles(math.rad(-15), 0, 0), rgb(255, 255, 255), Enum.Material.Fabric, { canCollide = false })
+	for _, x in { -6, 5 } do
+		for _, z in { -3, 3 } do
+			K.part(model, "Wheel", V(0.8, 2.4, 2.4), cf * CFrame.new(x, 1.2, z) * K.ROT_FWD * CFrame.Angles(0, math.rad(90), 0), rgb(30, 30, 35), Enum.Material.SmoothPlastic, { shape = K.CYL })
+		end
+	end
+	local sign = K.part(model, "TruckSign", V(8, 1.8, 0.3), cf * CFrame.new(0.5, 9, -1.6), C.Dark)
+	K.textLabel(K.surfaceGui(sign, Enum.NormalId.Front, 30), text, UDim2.fromScale(0.94, 0.86), UDim2.fromScale(0.03, 0.07), color:Lerp(rgb(255, 255, 255), 0.3), Enum.Font.LuckiestGuy)
+end
+
+-- outside the wall: a slowly turning neon Ferris wheel (client spins it: SpinRing)
+local function ferrisWheel(model, center, faceDir)
+	local wheel = K.model(model, "FerrisWheel")
+	local r = 34
+	local hub = center + V(0, r + 8, 0)
+	local face = CFrame.lookAt(hub, hub + faceDir)
+	local colors = { C.Pink, C.Cyan, C.Yellow, C.Purple }
+	K.arch(wheel, face, r, 24, C.Pink, C.Cyan, 1.4)
+	for i = 0, 7 do
+		local a = i / 8 * math.pi * 2
+		local rim = (face * CFrame.new(math.cos(a) * r, math.sin(a) * r, 0)).Position
+		K.beam(wheel, "Spoke", hub, rim, 0.5, rgb(240, 235, 255), Enum.Material.Metal, { canCollide = false })
+		K.part(wheel, "Cabin", V(3.4, 3.8, 3.4), CFrame.new(rim - V(0, 3, 0)), colors[i % 4 + 1], Enum.Material.SmoothPlastic, { canCollide = false })
+	end
+	local hubPart = K.ball(wheel, "Hub", 4, hub, rgb(255, 255, 255), NEON, { canCollide = false })
+	K.light(hubPart, C.Pink, 40, 2)
+	for _, f in { -1, 1 } do
+		for _, s in { -1, 1 } do
+			local foot = (face * CFrame.new(s * 20, -(r + 8), f * 4)).Position
+			K.beam(model, "WheelLeg", foot, hub + faceDir * (f * 3), 1.4, rgb(70, 50, 100), Enum.Material.Metal, { canCollide = false })
+		end
+	end
+	wheel:SetAttribute("Center", hub)
+	wheel:SetAttribute("Axis", faceDir)
+	wheel:SetAttribute("SpinSpeed", 0.12)
+	K.tag(wheel, "SpinRing")
+	for _, p in wheel:GetDescendants() do
+		if p:IsA("BasePart") then
+			p.CanCollide = false
+			p.CanQuery = false
+		end
+	end
+end
+
+-- a ring of simple city blocks far outside the wall, neon window bands facing the arena
+local function hash(i, k)
+	local x = math.sin(i * 12.9898 + k * 78.233) * 43758.5453
+	return x - math.floor(x)
+end
+
+local function skyline(model, o, seed)
+	local function range(i, k, lo, hi)
+		return lo + (hi - lo) * hash(i + seed * 31, k)
+	end
+	local palette = { rgb(55, 40, 85), rgb(45, 35, 70), rgb(70, 50, 95), rgb(40, 45, 80) }
+	local glow = { C.Pink, C.Cyan, C.Purple, C.Yellow }
+	for i = 0, 21 do
+		local deg = i / 22 * 360 + range(i, 1, -4, 4)
+		local dist = range(i, 2, 190, 250)
+		local h = range(i, 3, 45, 120)
+		local w = range(i, 4, 22, 36)
+		local base = P(o, deg, dist)
+		local cf = CFrame.lookAt(base, V(o.X, base.Y, o.Z))
+		K.part(model, "Tower", V(w, h, w * 0.8), cf * CFrame.new(0, h / 2 - 2, 0), palette[i % 4 + 1], Enum.Material.Concrete, { canCollide = false, shadow = false })
+		for k = 1, math.floor(h / 38) do
+			K.part(model, "TowerLights", V(w * 0.8, 0.8, 0.3), cf * CFrame.new(0, k * 32, -w * 0.4 - 0.1), glow[(i + k) % 4 + 1], NEON, { canCollide = false, shadow = false })
+		end
+	end
+end
+
+local function neonParkLayout(model, o, T)
+	local hedge = rgb(60, 150, 75)
+	-- THE DEFENCE RING: a hedge around her plaza, chokepoints on the diagonals
+	local openings = { [45] = 7.5, [135] = 7.5, [225] = 7.5, [315] = 7.5 }
+	K.arcWall(model, "Hedge", o, 24, 3.2, 2.6, openings, hedge, Enum.Material.Grass, { maxSeg = 9 })
+	for deg in openings do
+		for _, s in { -1, 1 } do
+			-- topiary posts frame every opening
+			local p = P(o, deg + s * 22.5, 24)
+			K.part(model, "HedgePost", V(3.2, 4.4, 3.2), CFrame.new(p + V(0, 2.2, 0)), hedge:Lerp(rgb(0, 0, 0), 0.1), Enum.Material.Grass)
+			local ball = K.ball(model, "PostLight", 1.6, p + V(0, 5.2, 0), C.Pink, NEON, { canCollide = false })
+			K.light(ball, C.Pink, 14, 0.9)
+		end
+	end
+	-- the four gazebo perches between the lanes
+	for i, deg in { 45, 135, 225, 315 } do
+		gazebo(model, o, deg, 66, if i % 2 == 0 then 1 else -1, if i % 2 == 0 then C.Cyan else C.Pink)
+	end
+	-- lanes: down the avenue, then fork around the hedge to a diagonal opening
+	local fork = { { 0, R - 10 }, { 0, 60 }, { 18, 45 }, { 36, 35 }, { 45, 25 }, { 45, 14 } }
+	local lanes = {}
+	for _, G in GATES do
+		-- waves 1-2 only come from the north + south gates; bosses use them too
+		local main = G == 90 or G == 270
+		local extra = { minWave = if main then 1 else 3, boss = main }
+		table.insert(lanes, lane(o, G, fork, extra))
+		table.insert(lanes, lane(o, G, mirrored(fork), extra))
+	end
+	return { lanes = lanes, spawnAngles = { 0, 90, 180, 270 }, spawnRadius = 14 }
+end
+
+local function neonParkDress(model, o, L)
+	local paving = rgb(225, 205, 175)
+	local edge = C.Pink
+	-- lane paths: avenue + the two forks to the hedge openings (readable enemy routes)
+	for _, ln in L.lanes do
+		local pts = { P(o, ln.gate, R - 2) }
+		for _, p in ln.points do
+			table.insert(pts, p)
+		end
+		for i = 1, #pts - 1 do
+			strip(model, "Path", pts[i], pts[i + 1], 9, paving, Enum.Material.Pavement, 0.05)
+		end
+	end
+	-- neon edging along every avenue
+	for _, G in GATES do
+		for _, s in { -1, 1 } do
+			strip(model, "PathEdge", P(o, G + s * 3.2, 92), P(o, G + s * 5.5, 62), 0.35, edge, NEON, 0.12)
+		end
+	end
+	-- benches + flower boxes beside the avenues (cover that never blocks a lane)
+	local blooms = { C.Pink, C.Yellow, C.Cyan, C.Purple }
+	for gi, G in GATES do
+		for _, s in { -1, 1 } do
+			bench(model, P(o, G + s * 9.5, 78), G - s * 90, C.Dark)
+			flowerBox(model, P(o, G + s * 12, 62), G, blooms[gi])
+			K.lamp(model, P(o, G + s * 8.2, 86), if s > 0 then C.Pink else C.Cyan, 11)
+			K.lamp(model, P(o, G + s * 7.5, 70), if s > 0 then C.Cyan else C.Pink, 11)
+		end
+	end
+	-- trees around the rim, clear of the avenues and the gazebo ramps
+	local leaves = { rgb(70, 170, 90), rgb(90, 190, 95), rgb(60, 150, 100) }
+	for q = 0, 3 do
+		for k, d in { 22, 33, 57, 68 } do
+			parkTree(model, P(o, q * 90 + d, 88 + (k % 2) * 3), 7 + (k % 3), leaves[(q + k) % 3 + 1])
+		end
+	end
+	-- food trucks parked against the wall behind two gazebos
+	foodTruck(model, P(o, 45, 89), 45 + 180, C.Pink, "BADDIE BOBA")
+	foodTruck(model, P(o, 225, 89), 225 + 180, C.Cyan, "TACO TUESDAY")
+	-- inside the hedge: flower beds + her bandstand (neon crown on four slim posts)
+	for _, deg in { 0, 90, 180, 270 } do
+		K.part(model, "FlowerBed", V(0.3, 6, 6), CFrame.new(P(o, deg, 19.5, 0.15)) * K.ROT_UP, rgb(80, 60, 50), Enum.Material.Ground, { shape = K.CYL, canCollide = false })
+		for i = 0, 4 do
+			local fp = P(o, deg + (i - 2) * 6, 19.5 + (i % 2) * 1.2, 0.8)
+			K.ball(model, "Flower", 1.2, fp, blooms[i % 4 + 1], Enum.Material.SmoothPlastic, { canCollide = false })
+		end
+	end
+	local crownY = 15
+	for _, deg in { 0, 90, 180, 270 } do
+		K.part(model, "BandstandPost", V(0.8, crownY, 0.8), CFrame.new(P(o, deg, 9.5, crownY / 2)), rgb(255, 255, 255), Enum.Material.Metal, { canCollide = false })
+	end
+	K.part(model, "Crown", V(0.8, 21, 21), CFrame.new(o + V(0, crownY, 0)) * K.ROT_UP, C.Pink, NEON, { shape = K.CYL, canCollide = false, shadow = false, transparency = 0.15 })
+	K.part(model, "CrownInner", V(0.9, 19.4, 19.4), CFrame.new(o + V(0, crownY, 0)) * K.ROT_UP, rgb(255, 230, 245), Enum.Material.SmoothPlastic, { shape = K.CYL, canCollide = false, transparency = 0.55 })
+	for i = 0, 7 do
+		local a = i / 8 * 360
+		local spike = K.part(model, "CrownSpike", V(1.2, 3.4, 1.2), CFrame.new(P(o, a, 10, crownY + 2)) * CFrame.Angles(0, math.rad(-a), 0) * CFrame.Angles(0, 0, math.rad(45)), if i % 2 == 0 then C.Yellow else C.Pink, NEON, { canCollide = false, shadow = false })
+		spike:SetAttribute("PulseScale", 0.12)
+		K.tag(spike, "Pulse")
+	end
+	local heart = K.ball(model, "CrownGem", 2.6, o + V(0, crownY + 3, 0), C.Pink, NEON, { canCollide = false })
+	heart:SetAttribute("SpinSpeed", 0.8)
+	heart:SetAttribute("BobAmp", 0.5)
+	K.tag(heart, "Spin")
+	K.light(heart, C.Pink, 34, 1.8)
+	-- beyond the wall: trees peeking over, the Ferris wheel and the city skyline
+	for i = 0, 15 do
+		local deg = i * 22.5 + 11
+		if i % 4 ~= 1 then
+			K.ball(model, "OuterTree", 22, P(o, deg, 112 + (i % 3) * 6, 12 + (i % 2) * 3), leaves[i % 3 + 1]:Lerp(rgb(30, 20, 60), 0.25), Enum.Material.Grass, { canCollide = false, shadow = false })
+		end
+	end
+	ferrisWheel(model, P(o, 225, 150), (P(o, 225, 1) - o).Unit)
+	skyline(model, o, 7)
+end
+
+----------------------------------------------------------------------
 -- themes
 ----------------------------------------------------------------------
 local THEMES = {}
 
 THEMES.NeonPark = {
-	floor = rgb(95, 195, 90), floorMat = Enum.Material.Grass,
-	plaza = rgb(245, 225, 180), plazaMat = Enum.Material.Sand,
+	floor = rgb(95, 185, 90), floorMat = Enum.Material.Grass,
+	plaza = rgb(245, 230, 200), plazaMat = Enum.Material.Pavement, plazaRadius = 21,
 	stage = rgb(255, 170, 215), rim = C.Pink,
-	wall = rgb(70, 35, 105), trim = C.Pink,
-	path = rgb(215, 190, 140), pathMat = Enum.Material.Sand,
-	gate = rgb(40, 20, 60), gateGlow = C.Red,
-	dress = function(model, o)
-		for d, a in DIAGONALS do
-			for _, r in { 42, 66 } do
-				crate(model, at(o, a, r), a)
-			end
-			K.lamp(model, at(o, a + 0.35, 84), if d % 2 == 0 then C.Pink else C.Cyan)
-			K.lamp(model, at(o, a - 0.35, 84), if d % 2 == 0 then C.Cyan else C.Pink)
-		end
-	end,
+	wall = rgb(70, 40, 105), trim = C.Pink, wallMat = Enum.Material.Brick, wallHeight = 12,
+	tunnel = rgb(45, 30, 70),
+	path = rgb(215, 195, 160), pathMat = Enum.Material.Pavement,
+	gate = rgb(40, 25, 65), gateMat = Enum.Material.Brick, gateGlow = C.Pink,
+	layout = neonParkLayout,
+	dress = neonParkDress,
 }
 
 THEMES.BeachParty = {
@@ -419,13 +755,16 @@ local function fill(arena, mapId)
 	local T = THEMES[mapId]
 	local model, origin = arena.model, arena.origin
 	model:SetAttribute("MapId", mapId)
-	local gates, spawns = skeleton(model, origin, T)
-	T.dress(model, origin)
+	local gates = skeleton(model, origin, T)
+	local L = (T.layout or defaultLayout)(model, origin, T)
+	T.dress(model, origin, L)
 	arena.gates = gates
-	arena.spawns = spawns
+	arena.lanes = L.lanes
+	arena.spawns = spawnSpots(origin, L.spawnAngles, L.spawnRadius)
 	arena.baddieCFrame = CFrame.new(origin + V(0, 1.05, 0))
 	arena.radius = R
 	arena.mapId = mapId
+	ArenaNav.build(arena)
 end
 
 function ArenaBuilder.build(parent, index, origin, mapId)

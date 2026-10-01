@@ -228,4 +228,91 @@ function K.tag(inst, tagName)
 	return inst
 end
 
+-- point at `deg` degrees around `center` (0 = +X, 90 = +Z), `radius` out, `y` up
+function K.polar(center, deg, radius, y)
+	local a = math.rad(deg)
+	return center + V(math.cos(a) * radius, y or 0, math.sin(a) * radius)
+end
+
+-- a walkable ramp from the ground up to `top` (the middle of the platform edge it meets),
+-- running `length` studs along flat `downhill` (pointing away from the platform)
+function K.ramp(parent, name, top, downhill, length, width, color, material, opts)
+	local h = top.Y
+	local d = V(downhill.X, 0, downhill.Z).Unit
+	local center = V(top.X, h / 2, top.Z) + d * (length / 2)
+	local o = opts or {}
+	o.class = "WedgePart"
+	-- a WedgePart is tall at local +Z and slopes down toward its LookVector (-Z)
+	return K.part(parent, name, V(width, h, length), CFrame.lookAt(center, center + d), color, material, o)
+end
+
+-- invisible, query-less collider (boundaries, player-only barriers)
+function K.blocker(parent, name, size, cf, group)
+	local p = K.part(parent, name, size, cf, C.White, nil, { transparency = 1, shadow = false })
+	p.CanQuery = false
+	p.CanTouch = false
+	if group then
+		p.CollisionGroup = group
+	end
+	return p
+end
+
+-- a ring of wall segments at `radius` around `center` (segments stand on center.Y), with
+-- openings: gaps = { [deg] = half width in studs }. opts: trim (neon cap colour), maxSeg,
+-- invisible, group, canCollide, name
+function K.arcWall(parent, name, center, radius, height, thickness, gaps, color, material, opts)
+	opts = opts or {}
+	local maxSeg = opts.maxSeg or 16
+	local cuts = {}
+	for deg, half in gaps or {} do
+		local w = math.deg(math.asin(math.clamp((half + thickness / 2) / radius, 0, 1)))
+		table.insert(cuts, { a = deg % 360, w = w })
+	end
+	table.sort(cuts, function(x, y)
+		return x.a < y.a
+	end)
+	local arcs = {}
+	if #cuts == 0 then
+		table.insert(arcs, { 0, 360 })
+	else
+		for i, c in cuts do
+			local nextCut = cuts[i % #cuts + 1]
+			local from = c.a + c.w
+			local to = nextCut.a - nextCut.w
+			if i == #cuts then
+				to += 360
+			end
+			if to - from > 0.5 then
+				table.insert(arcs, { from, to })
+			end
+		end
+	end
+	local parts = {}
+	for _, arc in arcs do
+		local span = arc[2] - arc[1]
+		local n = math.max(1, math.ceil(math.rad(span) * radius / maxSeg))
+		local step = span / n
+		for k = 0, n - 1 do
+			local a0 = arc[1] + k * step
+			local mid = a0 + step / 2
+			local chord = 2 * radius * math.sin(math.rad(step) / 2)
+			local pos = K.polar(center, mid, radius, height / 2)
+			local cf = CFrame.lookAt(pos, V(center.X, pos.Y, center.Z))
+			-- segments overlap a little on the outside so the ring reads as one wall
+			local len = chord + (if n > 1 or #cuts == 0 then thickness * 0.55 else 0)
+			local p
+			if opts.invisible then
+				p = K.blocker(parent, name, V(len, height, thickness), cf, opts.group)
+			else
+				p = K.part(parent, name, V(len, height, thickness), cf, color, material, { canCollide = opts.canCollide })
+				if opts.trim then
+					K.part(parent, name .. "Trim", V(len, 0.5, thickness + 0.3), cf * CFrame.new(0, height / 2 + 0.25, 0), opts.trim, K.NEON, { canCollide = false, shadow = false })
+				end
+			end
+			table.insert(parts, p)
+		end
+	end
+	return parts
+end
+
 return K

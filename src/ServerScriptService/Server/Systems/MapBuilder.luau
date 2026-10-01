@@ -3,6 +3,7 @@
 -- Slot i starts as the i-th map, so in the usual case no rebuild is needed at all.
 -- The actual building lives in Lib/LobbyBuilder and Lib/ArenaBuilder.
 local Lighting = game:GetService("Lighting")
+local PhysicsService = game:GetService("PhysicsService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
@@ -111,6 +112,15 @@ function MapBuilder.init()
 			p:Destroy()
 		end
 	end
+	-- spawn-tunnel barriers stop players but let enemies walk through
+	for _, group in { "Enemies", ArenaBuilder.BARRIER_GROUP } do
+		pcall(function()
+			PhysicsService:RegisterCollisionGroup(group)
+		end)
+	end
+	pcall(function()
+		PhysicsService:CollisionGroupSetCollidable(ArenaBuilder.BARRIER_GROUP, "Enemies", false)
+	end)
 	local world = Instance.new("Folder")
 	world.Name = "World"
 	world.Parent = workspace
