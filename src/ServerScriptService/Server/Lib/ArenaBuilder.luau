@@ -755,6 +755,16 @@ local function beachDress(model, o, L)
 	for _, s in { -1, 1 } do
 		strip(model, "CourtLine", court + ctan * (s * 8) - cdir * 9, court + ctan * (s * 8) + cdir * 9, 0.3, rgb(255, 255, 255), Enum.Material.SmoothPlastic, 0.08)
 	end
+	-- seagulls wheeling over the sea side (the client flies them: Orbit)
+	for i = 1, 4 do
+		local gull = K.part(model, "Seagull", V(2.2, 0.2, 0.8), CFrame.new(P(o, 0, 70, 30)), rgb(250, 250, 250), Enum.Material.SmoothPlastic, { canCollide = false, shadow = false })
+		gull:SetAttribute("Center", P(o, 0, 75, 28 + i * 3))
+		gull:SetAttribute("Radius", 18 + i * 8)
+		gull:SetAttribute("Speed", (if i % 2 == 0 then -1 else 1) * 0.4)
+		gull:SetAttribute("Phase", i * 2.3)
+		gull:SetAttribute("Wobble", 1.5)
+		K.tag(gull, "Orbit")
+	end
 	-- the PARTY: a beach DJ booth with a light-up dance floor (the client flashes the tiles)
 	local dj = P(o, 243, 83)
 	local djcf = CFrame.lookAt(dj, V(o.X, dj.Y, o.Z))
@@ -871,12 +881,16 @@ local function upperSign(model, o, deg, store)
 	K.part(model, "UpperWindow", V(18, 6, 0.2), cf * CFrame.new(0, MEZZ_H + 3.6, 0.3), store[2]:Lerp(rgb(255, 255, 255), 0.7), NEON, { canCollide = false, shadow = false, transparency = 0.2 })
 end
 
--- an escalator up to the mezzanine: a ramp with steel sides + neon handrails
-local function escalator(model, o, deg)
+-- an escalator up to the mezzanine: a ramp with steel sides + neon handrails. It really runs:
+-- an anchored part with a velocity is a conveyor (up or down), no script needed
+local function escalator(model, o, deg, goingUp)
 	local top = P(o, deg, MEZZ_IN, MEZZ_H)
 	local down = -(top - V(o.X, top.Y, o.Z)).Unit
 	local length = 20
-	K.ramp(model, "Escalator", top, down, length, 7, rgb(120, 125, 140), Enum.Material.DiamondPlate)
+	local ramp = K.ramp(model, "Escalator", top, down, length, 7, rgb(120, 125, 140), Enum.Material.DiamondPlate)
+	local surfaceUp = (V(0, MEZZ_H, 0) - down * length).Unit
+	ramp.AssemblyLinearVelocity = surfaceUp * (if goingUp then 9 else -9)
+	ramp:SetAttribute("Escalator", if goingUp then "Up" else "Down")
 	local side = V(-down.Z, 0, down.X)
 	for _, s in { -1, 1 } do
 		local a = top + side * (s * 3.9) + V(0, 1.4, 0)
@@ -949,8 +963,8 @@ local function mallLayout(model, o, T)
 		p.Transparency = 0.55
 		p.CastShadow = false
 	end
-	for _, G in GATES do
-		escalator(model, o, G + 45)
+	for gi, G in GATES do
+		escalator(model, o, G + 45, gi % 2 == 1)
 	end
 	-- THE DEFENCE RING: a marble fountain basin around her runway, openings on the axes
 	local basin = K.arcWall(model, "FountainBasin", o, 21, 3.2, 2.5, { [0] = 7, [90] = 7, [180] = 7, [270] = 7 }, rgb(250, 245, 250), Enum.Material.Marble, { maxSeg = 8 })
@@ -1319,6 +1333,16 @@ local function hauntedDress(model, o, L)
 	local exGrave = K.part(model, "ExGrave", V(3, 3.4, 0.7), excf * CFrame.new(0, 1.7, 0) * CFrame.Angles(0, 0, math.rad(6)), GRAVE, Enum.Material.Slate)
 	K.textLabel(K.surfaceGui(exGrave, Enum.NormalId.Front, 30), "RIP\nMY EX", UDim2.fromScale(0.9, 0.7), UDim2.fromScale(0.05, 0.15), rgb(235, 230, 245), Enum.Font.Creepster)
 	K.part(model, "Roses", V(1.6, 0.4, 0.6), excf * CFrame.new(0, 0.2, -0.8), rgb(200, 30, 60), Enum.Material.SmoothPlastic, { canCollide = false })
+	-- bats circling over the graveyard (the client flies them: Orbit)
+	for i = 1, 5 do
+		local bat = K.part(model, "Bat", V(2.6, 0.25, 1.1), CFrame.new(o + V(0, 30, 0)), rgb(22, 16, 28), Enum.Material.SmoothPlastic, { canCollide = false, shadow = false })
+		bat:SetAttribute("Center", o + V(0, 26 + i * 2.5, 0))
+		bat:SetAttribute("Radius", 30 + i * 9)
+		bat:SetAttribute("Speed", (if i % 2 == 0 then -1 else 1) * (0.55 - i * 0.05))
+		bat:SetAttribute("Phase", i * 1.7)
+		bat:SetAttribute("Wobble", 2.5)
+		K.tag(bat, "Orbit")
+	end
 	-- iron spikes along the top of the outer wall
 	for i = 0, 47 do
 		local deg = i * 7.5
