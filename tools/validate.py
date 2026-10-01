@@ -211,6 +211,24 @@ def check_arena(nav, dump, report):
         if math.hypot(sp[0] - ox, sp[2] - oz) > R - 6:
             errors.append(f"player spawn {i + 1} outside the ring")
 
+    # spawn sightlines: nothing taller than the defence ring right in front of a fresh spawn
+    view_obs = []
+    for p in parts:
+        if p["t"] > 0.5 or p.get("cg") in (BARRIER_GROUP, GUARD_GROUP):
+            continue
+        ob = Obstacle(p, oy)
+        if ob.top > 4.5 and ob.bottom < 10:  # eye/camera height band
+            view_obs.append(ob)
+    for i, sp in enumerate(nav["spawns"]):
+        dx, dz = sp[0] - ox, sp[2] - oz
+        d = math.hypot(dx, dz)
+        a = (sp[0] - dx / d * 6, sp[2] - dz / d * 6)  # where a 3rd person camera sits
+        b = (sp[0] + dx / d * 24, sp[2] + dz / d * 24)
+        for ob in view_obs:
+            if ob.near(a, b, 0.6) and seg_poly_dist(a, b, ob.poly) < 0.6:
+                warns.append(f"player spawn {i + 1} looks straight into {ob.name}")
+                break
+
     # player connectivity (1 stud grid inside the ring)
     walls = [ob for ob in player_obs if ob.top >= PLAYER_HOP]
     size = int(R) - 2

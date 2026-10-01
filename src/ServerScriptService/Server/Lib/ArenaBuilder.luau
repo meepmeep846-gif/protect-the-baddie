@@ -221,9 +221,9 @@ local function coffin(model, pos, a)
 	K.part(model, "Cross", V(0.2, 0.25, 2), cf * CFrame.new(0.4, 1.7, 0) * CFrame.Angles(0, 0, math.rad(12)), C.Purple, NEON, { canCollide = false })
 end
 
-local function speakerStack(model, pos, a, color)
+local function speakerStack(model, pos, a, color, boxes)
 	local cf = CFrame.new(pos) * CFrame.Angles(0, a, 0)
-	for i = 0, 2 do
+	for i = 0, (boxes or 3) - 1 do
 		local box = cf * CFrame.new(0, 2 + i * 4, 0)
 		K.part(model, "Speaker", V(4.4, 4, 3.6), box, rgb(20, 18, 25))
 		local cone = K.part(model, "Cone", V(0.3, 2.6, 2.6), box * CFrame.new(0, 0, -1.85) * K.ROT_FWD, color, NEON, { shape = K.CYL, canCollide = false })
@@ -456,7 +456,8 @@ local function neonParkDress(model, o, L)
 		end
 	end
 	local crownY = 15
-	for _, deg in { 0, 90, 180, 270 } do
+	-- (posts between the spawn axes and the hedge openings: nothing in a fresh spawn's face)
+	for _, deg in { 22.5, 112.5, 202.5, 292.5 } do
 		K.part(model, "BandstandPost", V(0.8, crownY, 0.8), CFrame.new(P(o, deg, 9.5, crownY / 2)), rgb(255, 255, 255), Enum.Material.Metal, { canCollide = false })
 	end
 	K.part(model, "Crown", V(0.8, 21, 21), CFrame.new(o + V(0, crownY, 0)) * K.ROT_UP, C.Pink, NEON, { shape = K.CYL, canCollide = false, shadow = false, transparency = 0.15 })
@@ -632,7 +633,7 @@ local function beachDress(model, o, L)
 	end
 	-- her beach club: wooden deck, cabana canopy, string lights
 	K.part(model, "ClubDeck", V(0.25, 40, 40), CFrame.new(o + V(0, 0.06, 0)) * K.ROT_UP, rgb(200, 150, 100), Enum.Material.WoodPlanks, { shape = K.CYL, canCollide = false, shadow = false })
-	for _, deg in { 45, 135, 225, 315 } do
+	for _, deg in { 22.5, 112.5, 202.5, 292.5 } do
 		K.part(model, "CabanaPost", V(0.8, 13, 0.8), CFrame.new(P(o, deg, 9.5, 6.5)), rgb(170, 125, 75), Enum.Material.Wood, { canCollide = false })
 	end
 	for i = 0, 7 do
@@ -642,7 +643,7 @@ local function beachDress(model, o, L)
 	end
 	local topper = K.ball(model, "CabanaTop", 2.4, o + V(0, 16.6, 0), C.Cyan, NEON, { canCollide = false })
 	K.light(topper, rgb(255, 230, 180), 30, 1.4)
-	for _, deg in { 45, 135, 225, 315 } do
+	for _, deg in { 22.5, 112.5, 202.5, 292.5 } do
 		local a, b = P(o, deg, 9.5, 12), P(o, deg + 90, 9.5, 12)
 		K.beam(model, "StringLights", a, b, 0.15, C.Pink, NEON, { canCollide = false, shadow = false })
 	end
@@ -912,7 +913,7 @@ local function mallDress(model, o, L)
 	K.part(model, "FountainWater", V(0.2, 39, 39), CFrame.new(o + V(0, 0.15, 0)) * K.ROT_UP, rgb(120, 210, 255), Enum.Material.Glass, { shape = K.CYL, canCollide = false, shadow = false, transparency = 0.35 })
 	K.part(model, "Runway", V(6, 0.3, 36), CFrame.new(o + V(0, 0.2, 0)), rgb(255, 120, 190), Enum.Material.Fabric, { canCollide = false, shadow = false })
 	K.part(model, "RunwayCross", V(36, 0.28, 6), CFrame.new(o + V(0, 0.19, 0)), rgb(255, 120, 190), Enum.Material.Fabric, { canCollide = false, shadow = false })
-	for _, deg in { 45, 135, 225, 315 } do
+	for _, deg in { 22.5, 112.5, 202.5, 292.5 } do
 		local jet = K.part(model, "FountainJet", V(9, 1.2, 1.2), CFrame.new(P(o, deg, 17, 4.5)) * K.ROT_UP, rgb(200, 240, 255), Enum.Material.Glass, { shape = K.CYL, canCollide = false, shadow = false, transparency = 0.3 })
 		jet:SetAttribute("PulseScale", 0.25)
 		K.tag(jet, "Pulse")
@@ -1371,17 +1372,31 @@ local function lavaDress(model, o, L)
 		K.arcWall(model, "FloorRing", o, r, 0.12, 0.35, nil, if r == 16 then C.Pink else LAVA, NEON, { maxSeg = 10, canCollide = false })
 	end
 	-- speaker stacks on her DJ floor (between the bridges)
-	for d, deg in { 45, 135, 225, 315 } do
-		speakerStack(model, P(o, deg, 21), math.rad(-deg - 90), if d % 2 == 0 then C.Orange else C.Pink)
+	-- low speaker stacks on the moat's inner bank (out of the spawns' line of sight)
+	for d, deg in { 67.5, 157.5, 247.5, 337.5 } do
+		-- cones face in, at the dance floor (a black box back is all you'd see otherwise)
+		speakerStack(model, P(o, deg, MOAT_IN - 3.5), math.rad(90 - deg), if d % 2 == 0 then C.Orange else C.Pink, 2)
 	end
 	-- the light truss over the DJ floor with moving heads (client spins the heads)
 	K.arcWall(model, "Truss", o + V(0, 22, 0), 20, 1, 1, nil, rgb(60, 60, 70), Enum.Material.Metal, { maxSeg = 10, canCollide = false })
 	for i = 0, 7 do
 		local deg = i * 45 + 22.5
-		K.part(model, "TrussLeg", V(22, 1, 1), CFrame.new(P(o, deg, 20, 11)) * K.ROT_UP, rgb(60, 60, 70), Enum.Material.Metal, { canCollide = false })
+		if i % 2 == 0 then
+			K.part(model, "TrussLeg", V(22, 1, 1), CFrame.new(P(o, deg, 20, 11)) * K.ROT_UP, rgb(60, 60, 70), Enum.Material.Metal, { canCollide = false })
+		end
 		local head = K.part(model, "MovingHead", V(1.6, 1.6, 2.4), CFrame.new(P(o, deg, 20, 21)), if i % 2 == 0 then C.Pink else C.Cyan, NEON, { canCollide = false, shadow = false })
 		head:SetAttribute("SpinSpeed", if i % 2 == 0 then 1.4 else -1.4)
 		K.tag(head, "Spin")
+	end
+	-- lava gutters along the foot of every canyon wall: the canyons glow their way to the bridges
+	for _, G in GATES do
+		for _, side in { -1, 1 } do
+			local lat = side * 10.2
+			local a = P(o, G + math.deg(math.asin(lat / 46)), 46)
+			local b = P(o, G + math.deg(math.asin(lat / 80)), 80)
+			local gutter = strip(model, "LavaGutter", a, b, 1.3, LAVA, NEON, 0.09)
+			gutter.Size = V(1.3, 0.1, (b - a).Magnitude)
+		end
 	end
 	-- the fossil rib arch over the east canyon (a landmark: "THE RIBCAGE")
 	for i = 0, 5 do
