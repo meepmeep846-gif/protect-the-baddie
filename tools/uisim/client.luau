@@ -612,6 +612,28 @@ overrides.Humanoid = {
 		return new("HumanoidDescription")
 	end,
 }
+-- prompts: hold begin/end fire the same events Roblox does; a zero-hold prompt triggers on release
+overrides.ProximityPrompt = {
+	InputHoldBegin = function(self)
+		Client.promptHeld = Client.promptHeld or {}
+		Client.promptHeld[self] = Sim.now()
+		Sim.fireEvent(self, "PromptButtonHoldBegan", Client.player)
+		Sim.fireEvent(Client.services.ProximityPromptService, "PromptButtonHoldBegan", self, Client.player)
+	end,
+	InputHoldEnd = function(self)
+		local t0 = Client.promptHeld and Client.promptHeld[self]
+		if not t0 then
+			return
+		end
+		Client.promptHeld[self] = nil
+		Sim.fireEvent(self, "PromptButtonHoldEnded", Client.player)
+		Sim.fireEvent(Client.services.ProximityPromptService, "PromptButtonHoldEnded", self, Client.player)
+		if Sim.now() - t0 >= (self.HoldDuration or 0) then
+			Sim.fireEvent(self, "Triggered", Client.player)
+			Sim.fireEvent(Client.services.ProximityPromptService, "PromptTriggered", self, Client.player)
+		end
+	end,
+}
 overrides.Animator = {
 	LoadAnimation = function()
 		return animTrack()

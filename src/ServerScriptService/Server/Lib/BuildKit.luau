@@ -141,6 +141,8 @@ function K.prompt(p, action, objectText, panel, attrs)
 	pr.MaxActivationDistance = 14
 	pr.RequiresLineOfSight = false
 	pr.KeyboardKeyCode = Enum.KeyCode.F
+	-- drawn by the client's PromptUI in the game's own style
+	pr.Style = Enum.ProximityPromptStyle.Custom
 	pr:SetAttribute("Panel", panel)
 	for k, v in attrs or {} do
 		pr:SetAttribute(k, v)

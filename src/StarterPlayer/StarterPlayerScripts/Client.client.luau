@@ -21,6 +21,7 @@ local ORDER = {
 	"AchievementsUI",
 	"SettingsUI",
 	"LobbyUI",
+	"PromptUI",
 	"MatchUI",
 	"WeaponBar",
 	"Celebrations",

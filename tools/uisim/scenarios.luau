@@ -1320,6 +1320,67 @@ list.gamepad = function(ctx)
 	local _ = server
 end
 
+-- station prompts in the game's style: shown, tappable, hidden again
+list.prompts = function(ctx)
+	local Sim, Client = ctx.Sim, ctx.Client
+	enterLobby(ctx)
+	local root = ui(Client).Root
+	local pg = Client.player.PlayerGui
+	local pps = Client.services.ProximityPromptService
+	local part = Sim.new("Part")
+	part.Parent = Client.workspace
+	local prompt = Sim.new("ProximityPrompt")
+	prompt.ActionText = "Shop"
+	prompt.ObjectText = "Weapon Shop"
+	prompt.HoldDuration = 0
+	prompt.KeyboardKeyCode = Sim.EnumProxy.KeyCode.F
+	prompt.Style = Sim.EnumProxy.ProximityPromptStyle.Custom
+	prompt:SetAttribute("Panel", "Shop")
+	prompt.Parent = part
+	step(ctx, "custom prompt shows, tap opens the shop, hides", function()
+		Sim.fireEvent(pps, "PromptShown", prompt, Sim.EnumProxy.ProximityPromptInputType.Keyboard)
+		Sim.advance(0.5)
+		local gui = pg:FindFirstChild("PTB_Prompt")
+		expect(ctx, gui ~= nil, "prompt card shows")
+		local action = gui and Client.find(gui, function(d)
+			return d:IsA("TextLabel") and d.Text == "SHOP"
+		end)
+		expect(ctx, action ~= nil, "action text shows")
+		local key = gui and Client.find(gui, function(d)
+			return d:IsA("TextLabel") and d.Text == "F"
+		end)
+		expect(ctx, key ~= nil, "key hint shows F")
+		-- the renderer can't draw billboards: show the card on a screen layer for the screenshot
+		if gui then
+			local card = gui.Frame
+			local view = Sim.new("ScreenGui")
+			view.Name = "PromptPreview"
+			view.Parent = pg
+			card.Position = UDim2.fromOffset(820, 600)
+			card.Parent = view
+			Sim.advance(0.1)
+			shot(ctx, "prompt")
+			card.Parent = gui
+			card.Position = UDim2.new()
+			view:Destroy()
+		end
+		Client.click(gui.Frame.Pop.Card)
+		Sim.advance(1)
+		expect(ctx, root.ShopPanel.Visible, "tapping the card triggers the prompt")
+		Client.click(root.Backdrop)
+		Sim.advance(0.5)
+		Sim.fireEvent(pps, "PromptHidden", prompt)
+		Sim.advance(0.5)
+		expect(ctx, pg:FindFirstChild("PTB_Prompt") == nil, "prompt card goes away")
+		-- a default-style prompt is left to Roblox
+		local plain = Sim.new("ProximityPrompt")
+		plain.Parent = part
+		Sim.fireEvent(pps, "PromptShown", plain, Sim.EnumProxy.ProximityPromptInputType.Keyboard)
+		Sim.advance(0.3)
+		expect(ctx, pg:FindFirstChild("PTB_Prompt") == nil, "default prompts are not restyled")
+	end)
+end
+
 function Scenarios.run(name, ctx)
 	local fn = list[name]
 	assert(fn, "unknown scenario " .. tostring(name))
