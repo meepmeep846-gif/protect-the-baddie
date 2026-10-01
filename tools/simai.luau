@@ -495,6 +495,64 @@ for ai, arena in MapBuilder.arenas do
 	end
 end
 
+----------------------------------------------------------------------
+-- two squads, same map: the second gets a free slot re-dressed (yielding) while the first plays
+----------------------------------------------------------------------
+do
+	local mapId = "HauntedProm"
+	local squadA = { makePlayer("A1"), makePlayer("A2") }
+	local squadB = { makePlayer("B1"), makePlayer("B2") }
+	local okA, okB = nil, nil
+	task.spawn(function()
+		okA = Matches.startMatch(squadA, { map = mapId, difficulty = "Normal" })
+	end)
+	for _ = 1, 100 do
+		clock += DT
+		runDue()
+	end
+	local matchA = Matches.getMatch(squadA[1])
+	task.spawn(function()
+		okB = Matches.startMatch(squadB, { map = mapId, difficulty = "Normal" })
+	end)
+	local t0 = clock
+	while okB == nil and clock - t0 < 30 do
+		clock += DT
+		if matchA then
+			currentArena = matchA.arena
+			stepEnemies(matchA, obstacleFootprints(matchA.arena))
+		end
+		runDue()
+	end
+	local matchB = Matches.getMatch(squadB[1])
+	assert(okA and okB and matchA and matchB, "both squads should get a match")
+	assert(matchA.arena ~= matchB.arena, "the two matches must use different arena slots")
+	assert(matchB.arena.mapId == mapId and matchB.arena.model:GetAttribute("MapId") == mapId, "slot B must be re-dressed as " .. mapId)
+	print(string.format("rebuild: squad B got %s re-dressed as %s in %.2f simulated s", matchB.arena.model.Name, mapId, clock - t0))
+	-- both play side by side for a minute
+	local t1 = clock
+	local spawnedB = 0
+	local seenB = {}
+	while clock - t1 < 60 do
+		clock += DT
+		for _, m in { matchA, matchB } do
+			if m.alive then
+				currentArena = m.arena
+				stepEnemies(m, obstacleFootprints(m.arena))
+			end
+		end
+		runDue()
+		for _, e in Matches.allEnemies(matchB) do
+			if not seenB[e] then
+				seenB[e] = true
+				spawnedB += 1
+			end
+		end
+	end
+	print(string.format("rebuild: both matches ran side by side for 60 s (match B spawned %d enemies)", spawnedB))
+	pcall(Matches.endMatch, matchA, "Test")
+	pcall(Matches.endMatch, matchB, "Test")
+end
+
 print(#errors .. " runtime error(s)")
 if #errors > 0 then
 	process.exit(1)
