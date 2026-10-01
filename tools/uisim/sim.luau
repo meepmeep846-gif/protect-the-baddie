@@ -1655,7 +1655,15 @@ function Sim.makeEnv(globals)
 		CFrame = CFrame,
 		ColorSequence = roblox.ColorSequence,
 		ColorSequenceKeypoint = roblox.ColorSequenceKeypoint,
-		NumberSequence = roblox.NumberSequence,
+		-- Lune's NumberSequence.new(n0, n1) gives two keypoints of n0; Roblox gives n0 -> n1
+		NumberSequence = setmetatable({
+			new = function(a, b, ...)
+				if typeof(a) == "number" and typeof(b) == "number" then
+					return roblox.NumberSequence.new({ roblox.NumberSequenceKeypoint.new(0, a), roblox.NumberSequenceKeypoint.new(1, b) })
+				end
+				return roblox.NumberSequence.new(a, b, ...)
+			end,
+		}, { __index = roblox.NumberSequence }),
 		NumberSequenceKeypoint = roblox.NumberSequenceKeypoint,
 		NumberRange = roblox.NumberRange,
 		Rect = roblox.Rect,

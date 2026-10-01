@@ -249,7 +249,7 @@ local function emit(p, parentAbs, depth)
 				table.insert(tStyle, "-webkit-background-clip:text")
 				table.insert(tStyle, "color:transparent")
 			end
-			inner = string.format("<div style=\"%s\">%s</div>", table.concat(tStyle, ";"), if readProp(p, "RichText") then richHtml(text) else esc(text))
+			inner = string.format("<div style=\"%s\">%s</div>", table.concat(tStyle, ";"), if readProp(p, "RichText") then "<span>" .. richHtml(text) .. "</span>" else esc(text))
 		end
 	elseif Sim.isA(p, "ImageLabel") or Sim.isA(p, "ImageButton") then
 		local img = readProp(p, "Image") or ""

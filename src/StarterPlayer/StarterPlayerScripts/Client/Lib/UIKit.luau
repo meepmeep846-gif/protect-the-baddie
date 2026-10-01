@@ -1376,7 +1376,11 @@ function UIKit.tabs(parent, items, props)
 		local content = create("Frame", { Name = "Content", BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = z + 2, Parent = tab })
 		UIKit.list(content, { horizontal = true, gap = 6, alignX = "Center", alignY = "Center" })
 		if item.icon then
-			UIKit.icon(content, item.icon, 22, nil, { order = 1, z = z + 3 })
+			-- the icon sits in a small dark well so it reads on any accent (a yellow crown on a
+			-- yellow selected tab would vanish)
+			local well = create("Frame", { Name = "IconWell", BackgroundColor3 = Theme.Ink, BackgroundTransparency = 0.2, Size = UDim2.fromOffset(28, 28), LayoutOrder = 1, ZIndex = z + 3, Parent = content })
+			UIKit.corner(well, "full")
+			UIKit.icon(well, item.icon, UDim2.fromScale(0.74, 0.74), UDim2.fromScale(0.5, 0.5), { anchor = Vector2.new(0.5, 0.5), z = z + 4 })
 		end
 		local label = UIKit.label(content, item.text, {
 			name = "Label",
@@ -1929,6 +1933,17 @@ local function focusFirst(holder)
 			GuiService:Select(holder)
 		end
 	end)
+end
+
+-- move gamepad focus to `gui` (no-op for mouse / touch)
+function UIKit.focus(gui)
+	if inputMode == "Gamepad" and gui then
+		task.defer(function()
+			if gui.Parent and gui.Visible then
+				GuiService.SelectedObject = gui
+			end
+		end)
+	end
 end
 
 -- UIKit.panel(name, title, size, props) -> holder, content, panel
