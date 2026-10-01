@@ -12,19 +12,17 @@ local create = UIKit.create
 local panel
 local controls = {} -- [key] = slider / toggle object
 
-local function row(parent, order, icon, title, desc, accent)
-	local card = UIKit.card(parent, { size = UDim2.new(1, -8, 0, 68), order = order, radius = T.Radius.L })
-	local well = create("Frame", { BackgroundColor3 = T.Base, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 10, 0.5, 0), Size = UDim2.fromOffset(46, 46), ZIndex = 2, Parent = card })
+local function rowCard(parent, order, icon, accent)
+	local card = UIKit.card(parent, { size = UDim2.new(1, 0, 0, 76), order = order, radius = T.Radius.L })
+	local well = create("Frame", { BackgroundColor3 = T.Base, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 10, 0.5, 0), Size = UDim2.fromOffset(48, 48), ZIndex = 2, Parent = card })
 	UIKit.corner(well, T.Radius.M)
 	UIKit.stroke(well, T.Stroke.Thin, accent, true)
 	UIKit.icon(well, icon, UDim2.fromScale(0.66, 0.66), UDim2.fromScale(0.5, 0.5), { anchor = Vector2.new(0.5, 0.5), z = 3, color = if icon == "volume" or icon == "gear" then T.Text else nil })
-	UIKit.label(card, title, { style = "heading", size = UDim2.new(0.5, -70, 0, 24), pos = UDim2.fromOffset(68, 10), alignX = "Left", max = 20, z = 2 })
-	UIKit.label(card, desc, { style = "small", size = UDim2.new(0.5, -70, 0, 18), pos = UDim2.fromOffset(68, 38), alignX = "Left", max = 15, z = 2 })
 	return card
 end
 
 local function sectionTitle(parent, order, text, color)
-	UIKit.label(parent, text, { style = "display", size = UDim2.new(1, -8, 0, 26), order = order, alignX = "Left", color = color, max = 21, stroke = 2 })
+	UIKit.label(parent, text, { style = "display", size = UDim2.new(1, 0, 0, 26), order = order, alignX = "Left", color = color, max = 22, stroke = 2 })
 end
 
 function SettingsUI.open()
@@ -36,26 +34,22 @@ end
 
 function SettingsUI.init()
 	local content
-	panel, content = UIKit.panel("SettingsPanel", "SETTINGS", UDim2.fromOffset(620, 600), { icon = "gear", accent = "Purple", subtitle = "Saved to your account" })
-	local list = create("ScrollingFrame", {
-		Size = UDim2.new(1, 0, 1, -72),
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		ScrollBarThickness = 6,
-		ScrollBarImageColor3 = T.Accent.Purple,
-		CanvasSize = UDim2.new(),
-		AutomaticCanvasSize = Enum.AutomaticSize.Y,
-		Parent = content,
-	})
-	UIKit.list(list, { gap = 8 })
-	UIKit.padding(list, 0, { top = 2, left = 4, right = 4, bottom = 8 })
+	panel, content = UIKit.panel("SettingsPanel", "SETTINGS", UDim2.fromOffset(920, 500), { icon = "gear", accent = "Purple", subtitle = "Saved to your account" })
+	local function column(name, x)
+		local col = create("Frame", { Name = name, BackgroundTransparency = 1, Position = UDim2.new(x, if x == 0 then 0 else 8, 0, 0), Size = UDim2.new(0.5, -8, 1, -74), Parent = content })
+		UIKit.list(col, { gap = 8 })
+		return col
+	end
+	local left = column("Audio", 0)
+	local right = column("Effects", 0.5)
 
-	local function slider(card, key, props)
-		props = props or {}
+	-- slider rows: title on top, the slider (with its value) across the row underneath
+	local function sliderRow(parent, order, icon, title, key, props)
+		local card = rowCard(parent, order, icon, props.accent)
+		UIKit.label(card, title, { style = "heading", size = UDim2.new(1, -84, 0, 22), pos = UDim2.fromOffset(70, 8), alignX = "Left", max = 20, z = 2 })
 		controls[key] = UIKit.slider(card, {
-			size = UDim2.new(0.5, -10, 0, 36),
-			pos = UDim2.new(1, -14, 0.5, 0),
-			anchor = Vector2.new(1, 0.5),
+			size = UDim2.new(1, -84, 0, 30),
+			pos = UDim2.new(0, 70, 0, 36),
 			min = props.min or 0,
 			max = props.max or 1,
 			step = props.step or 0.05,
@@ -68,7 +62,11 @@ function SettingsUI.init()
 			end,
 		})
 	end
-	local function toggle(card, key)
+	-- switch rows: title + what it does, the switch on the right
+	local function switchRow(parent, order, icon, title, desc, key, accent)
+		local card = rowCard(parent, order, icon, accent)
+		UIKit.label(card, title, { style = "heading", size = UDim2.new(1, -170, 0, 22), pos = UDim2.fromOffset(70, 12), alignX = "Left", max = 20, z = 2 })
+		UIKit.label(card, desc, { style = "small", size = UDim2.new(1, -170, 0, 32), pos = UDim2.fromOffset(70, 36), alignX = "Left", alignY = "Top", max = 16, wrap = true, z = 2 })
 		controls[key] = UIKit.switch(card, {
 			pos = UDim2.new(1, -14, 0.5, 0),
 			anchor = Vector2.new(1, 0.5),
@@ -80,15 +78,15 @@ function SettingsUI.init()
 		})
 	end
 
-	sectionTitle(list, 1, "AUDIO", T.Accent.Cyan)
-	slider(row(list, 2, "music", "MUSIC", "Lobby + battle soundtrack", T.Accent.Cyan), "Music", { color = "Cyan" })
-	slider(row(list, 3, "volume", "SOUND EFFECTS", "Weapons, hits, rewards, menus", T.Accent.Cyan), "Sfx", { color = "Cyan" })
-	sectionTitle(list, 4, "EFFECTS", T.Accent.Pink)
-	toggle(row(list, 5, "bolt", "SCREEN SHAKE", "Camera shake on big hits + explosions", T.Accent.Pink), "Shake")
-	toggle(row(list, 6, "sparkle", "SCREEN FLASHES", "Coloured flashes on bosses + streaks", T.Accent.Pink), "Flashes")
-	toggle(row(list, 7, "skull", "DAMAGE NUMBERS", "Numbers that pop off enemies", T.Accent.Pink), "DamageNumbers")
-	sectionTitle(list, 8, "INTERFACE", T.Accent.Yellow)
-	slider(row(list, 9, "gear", "UI SIZE", "Make menus + HUD bigger or smaller", T.Accent.Yellow), "UIScale", { min = 0.85, max = 1.15, step = 0.05, color = "Yellow" })
+	sectionTitle(left, 1, "AUDIO", T.Accent.Cyan)
+	sliderRow(left, 2, "music", "MUSIC", "Music", { accent = T.Accent.Cyan, color = "Cyan" })
+	sliderRow(left, 3, "volume", "SOUND EFFECTS", "Sfx", { accent = T.Accent.Cyan, color = "Cyan" })
+	sectionTitle(left, 4, "INTERFACE", T.Accent.Yellow)
+	sliderRow(left, 5, "gear", "UI SIZE", "UIScale", { accent = T.Accent.Yellow, min = 0.85, max = 1.15, step = 0.05, color = "Yellow" })
+	sectionTitle(right, 1, "EFFECTS", T.Accent.Pink)
+	switchRow(right, 2, "bolt", "SCREEN SHAKE", "Camera shake on big hits + explosions", "Shake", T.Accent.Pink)
+	switchRow(right, 3, "sparkle", "SCREEN FLASHES", "Coloured flashes on bosses + streaks", "Flashes", T.Accent.Pink)
+	switchRow(right, 4, "skull", "DAMAGE NUMBERS", "Numbers that pop off enemies", "DamageNumbers", T.Accent.Pink)
 
 	UIKit.Button(content, "RESET", {
 		color = T.Lifted,
@@ -113,7 +111,6 @@ function SettingsUI.init()
 		color = "Green",
 		size = UDim2.new(0.6, -8, 0, 58),
 		pos = UDim2.new(0.4, 8, 1, -58),
-		icon = "check",
 		onClick = function()
 			UIKit.close(panel)
 		end,

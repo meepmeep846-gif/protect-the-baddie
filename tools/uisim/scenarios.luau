@@ -1237,6 +1237,86 @@ list.readability = function(ctx)
 	end)
 end
 
+-- controller: focus lands in each panel, bumpers switch tabs, B closes, A activates
+list.gamepad = function(ctx)
+	local Sim, Client = ctx.Sim, ctx.Client
+	local server = enterLobby(ctx)
+	local root = ui(Client).Root
+	local hud = root.LobbyHUD
+	local K = Sim.EnumProxy.KeyCode
+	local GS = Client.services.GuiService
+	Client.setInput("Gamepad")
+	Sim.advance(0.5)
+	local function selectedIn(panel)
+		local sel = GS.SelectedObject
+		return sel ~= nil and sel:IsDescendantOf(panel)
+	end
+	for _, k in { "Shop", "Powers", "Crates", "Rebirth", "Awards", "Outfits", "Quests", "Daily" } do
+		step(ctx, "gamepad: " .. k, function()
+			Client.click(hud.Stations[k])
+			Sim.advance(1)
+			local panel = Scenarios.openPanels(Client)[1]
+			expect(ctx, panel ~= nil, k .. " opens")
+			if not panel then
+				return
+			end
+			expect(ctx, selectedIn(panel), k .. ": focus starts inside the panel")
+			local p = Client.services.ReplicatedStorage and nil
+			local _ = p
+			local tabs = Client.find(panel, function(d)
+				return d.Name == "Tabs"
+			end)
+			if tabs then
+				local function current()
+					for _, t in tabs:GetChildren() do
+						if t:IsA("TextButton") and t.BackgroundTransparency == 0 then
+							return t.Name
+						end
+					end
+					return nil
+				end
+				local before = current()
+				Client.gamepadButton(K.ButtonR1)
+				Sim.advance(0.5)
+				expect(ctx, current() ~= before, k .. ": R1 switches tab")
+				Client.gamepadButton(K.ButtonL1)
+				Sim.advance(0.5)
+				expect(ctx, current() == before, k .. ": L1 switches back")
+			end
+			local errs = #Sim.errors()
+			Client.gamepadAccept()
+			Sim.advance(0.6)
+			expect(ctx, #Sim.errors() == errs, k .. ": A on the focused control is safe")
+			-- A may have opened a dialog (e.g. rebirth confirm): B backs out of everything
+			for _ = 1, 3 do
+				if #Scenarios.openPanels(Client) > 0 then
+					Client.gamepadButton(K.ButtonB)
+					Sim.advance(0.5)
+				end
+			end
+			expect(ctx, #Scenarios.openPanels(Client) == 0, k .. ": B closes")
+		end)
+	end
+	step(ctx, "gamepad: crate reveal focuses NICE", function()
+		Client.click(hud.Stations.Crates)
+		Sim.advance(1)
+		local cards = Client.find(root.CratesPanel, function(d)
+			return d.Name == "Crates" and d:IsA("Frame") and d:FindFirstChild("Basic") ~= nil
+		end)
+		Client.click(cards.Basic.Open)
+		Sim.advance(1)
+		Client.click(root.CrateOverlay)
+		Sim.advance(1)
+		expect(ctx, GS.SelectedObject ~= nil and GS.SelectedObject.Name == "Nice", "NICE has focus after the reveal")
+		Client.gamepadAccept()
+		Sim.advance(0.6)
+		expect(ctx, not root.CrateOverlay.Visible, "A on NICE closes the reveal")
+		Client.gamepadButton(K.ButtonB)
+		Sim.advance(0.5)
+	end)
+	local _ = server
+end
+
 function Scenarios.run(name, ctx)
 	local fn = list[name]
 	assert(fn, "unknown scenario " .. tostring(name))

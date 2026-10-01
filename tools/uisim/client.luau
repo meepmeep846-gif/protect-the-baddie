@@ -1036,6 +1036,16 @@ function Client.gamepadButton(keyCode)
 	Sim.fireEvent(uis, "InputEnded", inputObject({ KeyCode = keyCode, UserInputType = Enum.UserInputType.Gamepad1, UserInputState = Enum.UserInputState.End, Position = Vector3.zero }), false)
 end
 
+-- gamepad A on whatever GuiService has selected (activates it like Roblox does)
+function Client.gamepadAccept()
+	local sel = Client.services.GuiService.SelectedObject
+	Client.gamepadButton(Enum.KeyCode.ButtonA)
+	if sel and sel.Parent and sel:IsA("GuiButton") then
+		Sim.fireEvent(sel, "Activated", inputObject({ KeyCode = Enum.KeyCode.ButtonA, UserInputType = Enum.UserInputType.Gamepad1, UserInputState = Enum.UserInputState.End, Position = Vector3.zero }), 1)
+	end
+	return sel
+end
+
 -- simulate a full mouse click on a GuiButton (hover, press, release, activate)
 function Client.click(button)
 	assert(button and Sim.isInstance(button), "click: not an instance")

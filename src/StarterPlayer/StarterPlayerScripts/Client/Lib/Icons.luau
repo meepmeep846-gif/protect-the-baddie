@@ -126,13 +126,6 @@ ICONS.bolt = function(f, z, color)
 	blob(f, color, S(0.14, 0.24), S(0.51, 0.65), { rotation = 28, z = z + 3 })
 end
 
-ICONS.sparkle = function(f, z, color)
-	color = color or C.Yellow
-	blob(f, color, S(0.2, 0.95), S(0.5, 0.5), { round = "full", z = z })
-	blob(f, color, S(0.95, 0.2), S(0.5, 0.5), { round = "full", z = z })
-	blob(f, color, S(0.36, 0.36), S(0.5, 0.5), { rotation = 45, z = z })
-end
-
 ICONS.crown = function(f, z)
 	local gold = C.Yellow
 	blob(f, gold, S(0.84, 0.34), S(0.5, 0.72), { round = 3, z = z })
@@ -292,8 +285,8 @@ ICONS.gear = function(f, z)
 end
 
 -- chubby cartoon star: five triangle points around a round core (scale = overall size)
-local function starShape(f, color, scale, z)
-	local cx, cy = 0.5, 0.55
+local function starShape(f, color, scale, z, cx, cy)
+	cx, cy = cx or 0.5, cy or 0.55
 	for i = 0, 4 do
 		local deg = i * 72 - 90
 		local a = math.rad(deg)
@@ -302,6 +295,16 @@ local function starShape(f, color, scale, z)
 	end
 	-- core fills the pentagon between the point bases (circumradius 0.334s) inside the valleys (0.365s)
 	blob(f, color, S(0.69 * scale, 0.69 * scale), S(cx, cy), { round = "full", z = z })
+end
+
+-- a cluster of stars, like the sparkles emoji (a 4-point star can't be drawn sharp enough)
+ICONS.sparkle = function(f, z, color)
+	color = color or C.Yellow
+	starShape(f, darker(color, 0.55), 0.8, z, 0.4, 0.6)
+	starShape(f, color, 0.68, z + 1, 0.4, 0.6)
+	starShape(f, darker(color, 0.55), 0.4, z, 0.78, 0.24)
+	starShape(f, color, 0.32, z + 1, 0.78, 0.24)
+	starShape(f, color, 0.24, z + 1, 0.84, 0.74)
 end
 
 ICONS.star = function(f, z, color)
