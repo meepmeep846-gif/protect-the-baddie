@@ -29,7 +29,7 @@ local nextId = 0
 local STAGE_RADIUS = 6.5
 local SAMPLE_HEIGHTS = { -0.6, 0, 0.6 }
 local DEATH_TIME = 0.9 -- enemy corpses stay this long for the client death animation
-local ELEVATED = 4.5 -- players standing this high above the arena floor are out of melee reach
+local ELEVATED = 4.5 -- players standing this much higher than an enemy are out of its melee reach
 local STUCK_CHECK = 1.6 -- seconds between "is this enemy actually getting anywhere?" checks
 
 local function now()
@@ -794,6 +794,7 @@ spawnEnemy = function(match, id, isBoss, atPosition, allowElite, lane)
 		reach = math.max(bbSize.X, bbSize.Z) * 0.5,
 		lastHitBy = nil,
 		dead = false,
+		rootH = rootH, -- root height above the floor it stands on
 		route = lane, -- lane being walked (ArenaNav); nil = straight at the Baddie
 		wp = 1,
 		needRoute = lane == nil, -- dropped somewhere (summon / split): find a lane point first
@@ -1058,7 +1059,7 @@ local function aiStep(match)
 	for _, p in match.playerList do
 		local _, hum, root = aliveCharacter(p)
 		if root and playerMatch[p] == match then
-			table.insert(targets, { player = p, hum = hum, root = root, high = standingHeight(match, root) > ELEVATED })
+			table.insert(targets, { player = p, hum = hum, root = root, floor = standingHeight(match, root) })
 		end
 	end
 
@@ -1182,9 +1183,11 @@ local function aiStep(match)
 		local aggro = (if e.boss then 14 else 9) + e.reach
 		local target = nil
 		local ignore = e.ignore
+		-- the floor this enemy stands on (it may have followed someone up a ramp)
+		local myFloor = pos.Y - e.rootH - groundY
 		for _, tg in targets do
 			-- players up on a perch are out of melee reach (spitters + flyers still go for them)
-			if tg.high and not traits.Ranged and not traits.Flyer then
+			if tg.floor - myFloor > ELEVATED and not traits.Ranged and not traits.Flyer then
 				continue
 			end
 			if ignore and (ignore[tg.player] or 0) > t then
