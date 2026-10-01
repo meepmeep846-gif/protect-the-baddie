@@ -9,6 +9,7 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local StarterGui = game:GetService("StarterGui")
 local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
 local CollectionService = game:GetService("CollectionService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -17,6 +18,7 @@ local Config = require(Shared.Config)
 local Models = require(Shared.Models)
 local Lib = script.Parent.Parent.Lib
 local UIKit = require(Lib.UIKit)
+local Theme = require(Lib.Theme)
 local Sound = require(Lib.Sound)
 local State = require(Lib.State)
 local Animator = require(script.Parent.Animator)
@@ -90,22 +92,28 @@ local function buildGui()
 		ZIndex = 9,
 		Parent = bottomBar,
 	})
-	skipBtn = create("TextButton", {
-		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -18, 0, 16),
-		Size = UDim2.fromOffset(132, 42),
-		BackgroundColor3 = Color3.new(0, 0, 0),
-		BackgroundTransparency = 0.35,
-		Font = Enum.Font.LuckiestGuy,
-		Text = "SKIP  >>",
-		TextSize = 22,
-		TextColor3 = Color3.new(1, 1, 1),
-		AutoButtonColor = true,
-		ZIndex = 12,
-		Parent = gui,
+	-- SKIP: the shared button + a key hint (Space / gamepad B), scaled like the rest of the UI
+	-- and kept clear of the Roblox top bar
+	skipBtn = create("Frame", { Name = "Skip", BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Size = UDim2.fromOffset(150, 48), ZIndex = 12, Visible = false, Parent = gui })
+	local skipScale = create("UIScale", { Parent = skipBtn })
+	local skip = UIKit.Button(skipBtn, "SKIP", {
+		name = "SkipButton",
+		color = Theme.Base,
+		size = UDim2.fromScale(1, 1),
+		z = 12,
+		sound = false,
+		onClick = function()
+			cancelled = true
+		end,
 	})
-	UIKit.corner(skipBtn, 21)
-	UIKit.stroke(skipBtn, 2, Color3.new(1, 1, 1), true)
+	skip.Label.AnchorPoint = Vector2.new(1, 0.5)
+	skip.Label.Position = UDim2.new(1, -16, 0.5, 0)
+	skip.Label.Size = UDim2.new(1, -60, 0.56, 0)
+	UIKit.keyCap(skip.Face, { key = Enum.KeyCode.Space, pad = Enum.KeyCode.ButtonB, pos = UDim2.new(0, 10, 0.5, 0), anchor = Vector2.new(0, 0.5), size = UDim2.fromOffset(44, 26), z = skip.contentZ + 3, max = 13 })
+	UIKit.onLayout(function()
+		skipScale.Scale = UIKit.scale()
+		skipBtn.Position = UDim2.new(1, -18, 0, GuiService:GetGuiInset().Y + 10)
+	end)
 	flashFrame = create("Frame", {
 		BackgroundColor3 = Color3.new(1, 1, 1),
 		BackgroundTransparency = 1,
@@ -114,9 +122,6 @@ local function buildGui()
 		ZIndex = 20,
 		Parent = gui,
 	})
-	skipBtn.Activated:Connect(function()
-		cancelled = true
-	end)
 	UserInputService.InputBegan:Connect(function(input)
 		if playing and (input.KeyCode == Enum.KeyCode.Return or input.KeyCode == Enum.KeyCode.ButtonB or input.KeyCode == Enum.KeyCode.Space) then
 			cancelled = true

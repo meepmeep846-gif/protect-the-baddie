@@ -951,6 +951,12 @@ function Client.setInput(mode)
 end
 
 function Client.spawnCharacter()
+	-- like Roblox: the old character is removed (and destroyed) before the new one arrives
+	local old = Client.player.Character
+	if old then
+		Sim.fireEvent(Client.player, "CharacterRemoving", old)
+		old:Destroy()
+	end
 	local char = makeCharacter(Client.player)
 	char.Parent = Client.workspace
 	Client.player.Character = char

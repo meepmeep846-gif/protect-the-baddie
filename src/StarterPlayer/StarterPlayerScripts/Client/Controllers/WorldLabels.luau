@@ -3,6 +3,7 @@
 --  * boss nameplates, the Baddie's bar
 --  * level / rank / VIP tags over every player, and the gold [VIP] chat tag
 local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
 local CollectionService = game:GetService("CollectionService")
 local TextChatService = game:GetService("TextChatService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -51,15 +52,12 @@ local function makeBar(parent, height, color)
 	return back, fill, ghost
 end
 
+-- the white "ghost" trails the fill after a short beat; a newer tween on the same property
+-- replaces the older one, so rapid hits cost one tween each and no extra threads
+local GHOST_INFO = TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, 0, false, 0.3)
 local function setBar(fill, ghost, frac)
 	fill.Size = UDim2.fromScale(frac, 1)
-	local token = (ghost:GetAttribute("T") or 0) + 1
-	ghost:SetAttribute("T", token)
-	task.delay(0.3, function()
-		if ghost:GetAttribute("T") == token then
-			UIKit.tween(ghost, 0.35, { Size = UDim2.fromScale(frac, 1) })
-		end
-	end)
+	TweenService:Create(ghost, GHOST_INFO, { Size = UDim2.fromScale(frac, 1) }):Play()
 end
 
 local function attachEnemy(model)
@@ -219,10 +217,27 @@ local function tagCharacter(p, character)
 		-- your own tag would sit right on your crosshair; everyone else sees it
 		bb.Enabled = p:GetAttribute("Level") ~= nil and p ~= Players.LocalPlayer
 	end
-	p:GetAttributeChangedSignal("Level"):Connect(update)
-	p:GetAttributeChangedSignal("Pass_VIP"):Connect(update)
-	p:GetAttributeChangedSignal("Rebirths"):Connect(update)
-	p:GetAttributeChangedSignal("Title"):Connect(update)
+	-- these live on the Player, which outlives the character: disconnect them with the tag,
+	-- or every respawn would leave four more listeners behind
+	local conns = {}
+	for _, attr in { "Level", "Pass_VIP", "Rebirths", "Title" } do
+		table.insert(conns, p:GetAttributeChangedSignal(attr):Connect(update))
+	end
+	local function cleanup()
+		for _, c in conns do
+			c:Disconnect()
+		end
+		table.clear(conns)
+	end
+	bb.Destroying:Connect(cleanup)
+	table.insert(
+		conns,
+		character.AncestryChanged:Connect(function()
+			if not character:IsDescendantOf(game) then
+				cleanup()
+			end
+		end)
+	)
 	update()
 end
 

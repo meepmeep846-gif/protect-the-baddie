@@ -50,8 +50,10 @@ list.boot = function(ctx)
 	local Sim, Client = ctx.Sim, ctx.Client
 	step(ctx, "loading screen -> press play", function()
 		Sim.advance(3)
+		Scenarios.shot(ctx, "loading")
 		Client.key(Sim.EnumProxy.KeyCode.Return)
 		Sim.advance(2)
+		Scenarios.shot(ctx, "intro")
 		-- skip the intro cinematic
 		Client.key(Sim.EnumProxy.KeyCode.Return)
 		Sim.advance(6)
@@ -217,10 +219,15 @@ list.tour = function(ctx)
 	step(ctx, "game over (defeat)", function()
 		server.match.state = "Over"
 		server.pushMatch()
-		server.gameOver(false)
-		Sim.advance(8)
 	end)
-	monkeyPanel(ctx, "game over panel", function() end)
+	monkeyPanel(ctx, "game over panel", function()
+		local root = Scenarios.ui(Client).Root
+		if not root.GameOverPanel.Visible then
+			Client.player:SetAttribute("InMatch", true)
+			server.gameOver(false)
+			Sim.advance(8)
+		end
+	end)
 	step(ctx, "back to lobby", function()
 		Client.player:SetAttribute("InMatch", false)
 		Sim.advance(3)
@@ -1115,6 +1122,60 @@ list.celebrate = function(ctx)
 	end)
 end
 
+
+-- connections must reach a steady state: respawns and whole match cycles may not keep adding
+list.leaks = function(ctx)
+	local Sim, Client = ctx.Sim, ctx.Client
+	local server = enterLobby(ctx)
+	local function cycle()
+		server.startMatch()
+		Sim.advance(2)
+		server.match.state = "Wave"
+		server.match.wave = 3
+		server.pushMatch()
+		Sim.advance(1)
+		Client.spawnCharacter()
+		Sim.advance(1)
+		server.match.state = "Over"
+		server.pushMatch()
+		server.gameOver(true)
+		Sim.advance(8)
+		Client.player:SetAttribute("InMatch", false)
+		Sim.advance(3)
+	end
+	local function diff(a, b)
+		local out = {}
+		for name, n in b do
+			local d = n - (a[name] or 0)
+			if d ~= 0 then
+				table.insert(out, string.format("%+d %s", d, name))
+			end
+		end
+		table.sort(out)
+		return table.concat(out, ", ")
+	end
+	step(ctx, "respawns don't add listeners", function()
+		Client.spawnCharacter()
+		Sim.advance(1)
+		local c0, by0 = Sim.connectionCount(), Sim.connectionsByName()
+		for _ = 1, 5 do
+			Client.spawnCharacter()
+			Sim.advance(1)
+		end
+		local c1 = Sim.connectionCount()
+		expect(ctx, c1 <= c0, `connections grew over 5 respawns: {c0} -> {c1} ({diff(by0, Sim.connectionsByName())})`)
+	end)
+	step(ctx, "match cycles reach a steady state", function()
+		cycle()
+		local c0, by0 = Sim.connectionCount(), Sim.connectionsByName()
+		local i0 = Sim.instanceCount()
+		cycle()
+		cycle()
+		local c1, i1 = Sim.connectionCount(), Sim.instanceCount()
+		print(string.format("  after cycle 1: %d conns %d instances; after cycle 3: %d conns %d instances", c0, i0, c1, i1))
+		expect(ctx, c1 <= c0, `connections grew over 2 match cycles: {c0} -> {c1} ({diff(by0, Sim.connectionsByName())})`)
+	end)
+end
 
 function Scenarios.run(name, ctx)
 	local fn = list[name]
