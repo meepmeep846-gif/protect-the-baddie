@@ -152,8 +152,9 @@ local function skeleton(model, o, T)
 		gaps[g] = GATE_HALF
 	end
 	K.arcWall(model, "Wall", o, R, H, 3, gaps, T.wall, T.wallMat or Enum.Material.SmoothPlastic, { trim = T.trim, maxSeg = 16 })
-	-- nobody leaves the arena: an invisible wall from the top of the real one up to y = 70
-	K.arcWall(model, "Boundary", o + V(0, H, 0), R, 70 - H, 1, gaps, nil, nil, { invisible = true, maxSeg = 40 })
+	-- nobody leaves the arena: an invisible wall from the top of the real one up to y = 70, on its
+	-- inner face (no ledge on top of the wall to camp on)
+	K.arcWall(model, "Boundary", o + V(0, H, 0), R - 1, 70 - H, 1, gaps, nil, nil, { invisible = true, maxSeg = 40 })
 	local gates = {}
 	for _, g in GATES do
 		table.insert(gates, gateHouse(model, o, g, T))
@@ -462,6 +463,46 @@ local function neonParkDress(model, o, L)
 			parkTree(model, P(o, q * 90 + d, 88 + (k % 2) * 3), 7 + (k % 3), leaves[(q + k) % 3 + 1])
 		end
 	end
+	-- side areas behind the other two gazebos: a duck pond with a little bridge, a playground
+	local pond = P(o, 135, 84)
+	K.part(model, "PondRim", V(0.6, 17, 17), CFrame.new(pond + V(0, 0.3, 0)) * K.ROT_UP, rgb(170, 160, 150), Enum.Material.Cobblestone, { shape = K.CYL, canCollide = false })
+	K.part(model, "Pond", V(0.4, 15, 15), CFrame.new(pond + V(0, 0.45, 0)) * K.ROT_UP, rgb(70, 160, 210), Enum.Material.Glass, { shape = K.CYL, canCollide = false, shadow = false, transparency = 0.2 })
+	for i = 0, 2 do
+		local duck = K.ball(model, "Duck", 1.2, pond + V(math.cos(i * 2.1) * 4, 0.9, math.sin(i * 2.1) * 4), rgb(255, 225, 60), Enum.Material.SmoothPlastic, { canCollide = false })
+		duck:SetAttribute("BobAmp", 0.15)
+		K.tag(duck, "Bob")
+	end
+	for _, s2 in { -1, 1 } do
+		K.part(model, "LilyPad", V(0.1, 2.2, 2.2), CFrame.new(pond + V(s2 * 3, 0.68, s2 * -2.5)) * K.ROT_UP, rgb(80, 170, 80), Enum.Material.Grass, { shape = K.CYL, canCollide = false, shadow = false })
+	end
+	local play = P(o, 315, 84)
+	local pdir = (play - o).Unit
+	local ptan = V(-pdir.Z, 0, pdir.X)
+	for _, s2 in { -1, 1 } do
+		K.beam(model, "SwingFrame", play + ptan * (s2 * 4) + pdir * 1.6, play + ptan * (s2 * 4) + V(0, 7, 0), 0.4, C.Cyan, Enum.Material.Metal, { canCollide = false })
+		K.beam(model, "SwingFrame", play + ptan * (s2 * 4) - pdir * 1.6, play + ptan * (s2 * 4) + V(0, 7, 0), 0.4, C.Cyan, Enum.Material.Metal, { canCollide = false })
+	end
+	K.beam(model, "SwingBar", play - ptan * 4 + V(0, 7, 0), play + ptan * 4 + V(0, 7, 0), 0.35, C.Pink, Enum.Material.Metal, { canCollide = false })
+	for _, s2 in { -1.6, 1.6 } do
+		K.beam(model, "SwingChain", play + ptan * s2 + V(0, 7, 0), play + ptan * s2 + V(0, 2, 0), 0.1, rgb(200, 200, 210), Enum.Material.Metal, { canCollide = false, shadow = false })
+		local seat = K.part(model, "SwingSeat", V(1.8, 0.25, 0.9), CFrame.lookAt(play + ptan * s2 + V(0, 2, 0), play + ptan * s2 + V(0, 2, 0) + pdir), C.Yellow, Enum.Material.SmoothPlastic, { canCollide = false })
+		seat:SetAttribute("MoveOffset", pdir * 0.8)
+		seat:SetAttribute("MovePeriod", 2.4)
+		K.tag(seat, "Mover")
+	end
+	K.part(model, "SlideTower", V(3, 4, 3), CFrame.new(play + ptan * 9 + V(0, 2, 0)), C.Purple, Enum.Material.SmoothPlastic, { canCollide = false })
+	K.part(model, "Slide", V(2.4, 0.3, 8), CFrame.lookAt(play + ptan * 9 - pdir * 3.6 + V(0, 2.1, 0), play + ptan * 9 - pdir * 7 + V(0, 0.2, 0)), C.Yellow, Enum.Material.SmoothPlastic, { canCollide = false })
+	-- neon fireflies drifting round the rim trees
+	for _, deg in { 30, 120, 210, 300 } do
+		local spot = K.part(model, "Fireflies", V(1, 1, 1), CFrame.new(P(o, deg, 88, 5)), C.White, nil, { transparency = 1, canCollide = false, shadow = false })
+		local pe = K.sparkles(spot, if deg % 180 == 30 then C.Pink else C.Cyan, 3, 0.35)
+		pe.Speed = NumberRange.new(0.5, 1.2)
+		pe.Lifetime = NumberRange.new(2, 4)
+		pe.Acceleration = V(0, 0.3, 0)
+	end
+	-- easter egg: her initials carved in a tree by the pond
+	local carving = K.part(model, "Carving", V(1.2, 0.9, 0.1), CFrame.lookAt(P(o, 147, 90.15, 3.4), o + V(0, 3.4, 0)), rgb(255, 120, 190), NEON, { canCollide = false, shadow = false })
+	K.textLabel(K.surfaceGui(carving, Enum.NormalId.Front, 40), "B <3", UDim2.fromScale(1, 1), UDim2.new(), rgb(255, 230, 245), Enum.Font.FredokaOne)
 	-- food trucks parked against the wall behind two gazebos
 	foodTruck(model, P(o, 45, 89), 45 + 180, C.Pink, "BADDIE BOBA")
 	foodTruck(model, P(o, 225, 89), 225 + 180, C.Cyan, "TACO TUESDAY")
@@ -699,6 +740,9 @@ local function beachDress(model, o, L)
 	end
 	-- sandcastles + surfboards on the south-west dunes
 	sandcastle(model, P(o, 200, 76))
+	-- easter egg: somebody wrote in the sand by the castle
+	local writing = K.part(model, "SandWriting", V(9, 0.06, 3), CFrame.lookAt(P(o, 207, 70, 0.04), o + V(0, 0.04, 0)), rgb(225, 195, 140), Enum.Material.Sand, { canCollide = false, shadow = false })
+	K.textLabel(K.surfaceGui(writing, Enum.NormalId.Top, 20), "THE BADDIE WAS HERE", UDim2.fromScale(1, 1), UDim2.new(), rgb(170, 130, 90), Enum.Font.Fondamento, rgb(200, 165, 115))
 	sandcastle(model, P(o, 160, 78))
 	for i, deg in { 112, 116, 120 } do
 		surfboard(model, P(o, deg, 90), deg + 90, colors[i])
@@ -946,6 +990,16 @@ local function mallDress(model, o, L)
 			upperSign(model, o, G + off, MALL_STORES[(s + 3) % #MALL_STORES + 1])
 		end
 	end
+	-- easter egg: a velvet-rope VIP corner up on the mezzanine
+	local vip = P(o, 112, MEZZ_IN + 3, MEZZ_H)
+	local vcf = CFrame.lookAt(vip, V(o.X, vip.Y, o.Z))
+	local vipSign = K.part(model, "VIPSign", V(6, 1.6, 0.3), vcf * CFrame.new(0, 3.6, 3.2), C.Dark, Enum.Material.SmoothPlastic, { canCollide = false })
+	K.textLabel(K.surfaceGui(vipSign, Enum.NormalId.Front, 30), "BADDIE VIP", UDim2.fromScale(0.94, 0.86), UDim2.fromScale(0.03, 0.07), C.Yellow, Enum.Font.LuckiestGuy)
+	for _, x in { -3, 3 } do
+		K.part(model, "RopePost", V(0.4, 2.4, 0.4), vcf * CFrame.new(x, 1.2, -1), rgb(255, 210, 90), Enum.Material.Metal, { canCollide = false })
+	end
+	K.beam(model, "VelvetRope", (vcf * CFrame.new(-3, 2, -1)).Position, (vcf * CFrame.new(3, 2, -1)).Position, 0.25, rgb(170, 20, 60), Enum.Material.Fabric, { canCollide = false, shadow = false })
+	K.part(model, "VIPCouch", V(6, 1.6, 2.2), vcf * CFrame.new(0, 0.8, 1.6), rgb(150, 40, 120), Enum.Material.Fabric)
 	-- benches by the counters, shopping bags, a sale bin in every hall
 	for gi, G in GATES do
 		local d = G + 45
@@ -1207,6 +1261,12 @@ local function hauntedDress(model, o, L)
 		fog.Rate = 3
 		fog.Parent = fogPart
 	end
+	-- easter egg: one headstone near her balustrade has opinions
+	local ex = P(o, 250 + SPIRAL, 31)
+	local excf = CFrame.lookAt(ex, V(o.X, ex.Y, o.Z))
+	local exGrave = K.part(model, "ExGrave", V(3, 3.4, 0.7), excf * CFrame.new(0, 1.7, 0) * CFrame.Angles(0, 0, math.rad(6)), GRAVE, Enum.Material.Slate)
+	K.textLabel(K.surfaceGui(exGrave, Enum.NormalId.Front, 30), "RIP\nMY EX", UDim2.fromScale(0.9, 0.7), UDim2.fromScale(0.05, 0.15), rgb(235, 230, 245), Enum.Font.Creepster)
+	K.part(model, "Roses", V(1.6, 0.4, 0.6), excf * CFrame.new(0, 0.2, -0.8), rgb(200, 30, 60), Enum.Material.SmoothPlastic, { canCollide = false })
 	-- iron spikes along the top of the outer wall
 	for i = 0, 47 do
 		local deg = i * 7.5
@@ -1349,6 +1409,11 @@ local function lavaLayout(model, o, T)
 	for _, G in GATES do
 		lavaBridge(model, o, G)
 	end
+	-- easter egg: a sign on the bank (the crust is perfectly safe to walk on... probably)
+	local signPos = P(o, 30, MOAT_OUT + 2.5)
+	local ns = K.part(model, "NoSwimSign", V(4, 2.4, 0.3), CFrame.lookAt(signPos + V(0, 3.4, 0), V(o.X, signPos.Y + 3.4, o.Z)), rgb(250, 220, 60), Enum.Material.SmoothPlastic, { canCollide = false })
+	K.textLabel(K.surfaceGui(ns, Enum.NormalId.Front, 30), "NO SWIMMING", UDim2.fromScale(0.92, 0.8), UDim2.fromScale(0.04, 0.1), rgb(40, 30, 30), Enum.Font.LuckiestGuy, rgb(250, 220, 60))
+	K.part(model, "NoSwimPost", V(0.4, 3, 0.4), CFrame.new(signPos + V(0, 1.5, 0)), rgb(70, 62, 64), Enum.Material.Metal, { canCollide = false })
 	-- glowing vents + embers on the moat
 	for i = 0, 3 do
 		local vent = K.part(model, "LavaVent", V(0.2, 5, 5), CFrame.new(P(o, i * 90 + 45, (MOAT_IN + MOAT_OUT) / 2, 0.12)) * K.ROT_UP, rgb(255, 180, 60), NEON, { shape = K.CYL, canCollide = false, shadow = false })
