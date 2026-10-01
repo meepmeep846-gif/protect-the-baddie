@@ -229,6 +229,31 @@ def check_arena(nav, dump, report):
                 warns.append(f"player spawn {i + 1} looks straight into {ob.name}")
                 break
 
+    # every ramp must land on a walkable platform at its top (perches stay reachable)
+    tops = []
+    for p in parts:
+        if p["cc"] and p.get("cg") != GUARD_GROUP and p["shape"] != "Wedge":
+            ob = Obstacle(p, oy)
+            tops.append(ob)
+    for p in parts:
+        if p["shape"] != "Wedge" or not p["cc"]:
+            continue
+        (px, py, pz), r, (sx, sy, sz) = p["p"], p["r"], p["s"]
+        Y, Z = r[3:6], r[6:9]
+        # a wedge is tall at local +Z: its top edge middle, and a point one stud past it
+        ex = px + Y[0] * sy / 2 + Z[0] * (sz / 2 + 1)
+        ey = py + Y[1] * sy / 2 + Z[1] * (sz / 2 + 1) - oy
+        ez = pz + Y[2] * sy / 2 + Z[2] * (sz / 2 + 1)
+        if ey < 2:
+            continue  # a sail, a roof... not a ramp
+        landed = any(
+            ob.top - 0.8 <= ey <= ob.top + 0.4 and seg_poly_dist((ex, ez), (ex, ez), ob.poly) == 0
+            for ob in tops
+            if ob.near((ex, ez), (ex, ez), 0.5)
+        )
+        if not landed:
+            errors.append(f"{p['n']} at {math.degrees(math.atan2(pz - oz, px - ox)) % 360:.0f} deg leads nowhere (top {ey:.1f})")
+
     # player connectivity (1 stud grid inside the ring)
     walls = [ob for ob in player_obs if ob.top >= PLAYER_HOP]
     size = int(R) - 2

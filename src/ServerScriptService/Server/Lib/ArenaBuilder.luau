@@ -123,6 +123,24 @@ local function gateHouse(model, o, G, T)
 	return P(o, G, R + SPAWN_DEPTH)
 end
 
+-- the gates bosses come through get a red BOSS sign + warning lights (players learn where to
+-- set up for a boss wave)
+local function bossGate(model, o, G, T)
+	local H = T.gateHeight or T.wallHeight or 12
+	local a = math.rad(G)
+	local dir = V(math.cos(a), 0, math.sin(a))
+	local base = o + dir * R
+	local pos = base - dir * 3.5 + V(0, H + 7, 0)
+	local sign = K.part(model, "BossSign", V(13, 3.2, 0.4), CFrame.lookAt(pos, pos - dir), C.Dark, Enum.Material.SmoothPlastic, { canCollide = false })
+	K.part(model, "BossSignGlow", V(13.8, 4, 0.2), CFrame.lookAt(pos + dir * 0.25, pos - dir), C.Red, NEON, { canCollide = false, shadow = false })
+	K.textLabel(K.surfaceGui(sign, Enum.NormalId.Front, 25), "BOSS GATE", UDim2.fromScale(0.94, 0.86), UDim2.fromScale(0.03, 0.07), C.Red, Enum.Font.LuckiestGuy)
+	local tan = V(-dir.Z, 0, dir.X)
+	for _, side in { -1, 1 } do
+		local lamp = K.ball(model, "BossLamp", 1.8, base - dir * 0.5 + tan * (side * (GATE_HALF + 2.5)) + V(0, H + 10, 0), C.Red, NEON, { canCollide = false, shadow = false })
+		K.light(lamp, C.Red, 26, 1.4)
+	end
+end
+
 local function skeleton(model, o, T)
 	local H = T.wallHeight or 12
 	K.part(model, "Floor", V(4, R * 2 + 6, R * 2 + 6), CFrame.new(o + V(0, -2, 0)) * K.ROT_UP, T.floor, T.floorMat, { shape = K.CYL })
@@ -1570,6 +1588,29 @@ local function fill(arena, mapId)
 	local L = (T.layout or defaultLayout)(model, origin, T)
 	task.wait()
 	T.dress(model, origin, L)
+	local bossGates = {}
+	for _, ln in L.lanes do
+		if ln.boss and not bossGates[ln.gate] then
+			bossGates[ln.gate] = true
+			bossGate(model, origin, ln.gate, T)
+		end
+	end
+	-- performance: nothing far outside the wall needs physics or shadows; tiny bits need no shadow
+	for _, d in model:GetDescendants() do
+		if d:IsA("BasePart") then
+			local size = d.Size
+			if math.max(size.X, size.Y, size.Z) < 1.6 then
+				d.CastShadow = false
+			end
+			local off = d.CFrame.Position - origin
+			if V(off.X, 0, off.Z).Magnitude > R + 30 then
+				d.CastShadow = false
+				d.CanCollide = false
+				d.CanQuery = false
+				d.CanTouch = false
+			end
+		end
+	end
 	task.wait()
 	arena.gates = gates
 	arena.lanes = L.lanes
