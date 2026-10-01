@@ -382,6 +382,40 @@ function ArenaNav.entry(arena, pos, canReach, maxChecks, wide)
 	return routeFrom(options[1].node, pos, wide), 1
 end
 
+-- a spot where an enemy dropped at `pos` (boss summon, split) can actually walk to her from:
+-- `pos` itself when a reachable graph node is in plain sight, else the nearest reachable node
+-- (so nothing ever spawns inside a sealed-off area, like Lava Rave's moat)
+function ArenaNav.snap(arena, pos, wide)
+	local nav = arena.nav
+	if not nav then
+		return pos
+	end
+	local costKey = if wide then "costWide" else "cost"
+	local nearest, nearestD = nil, math.huge
+	local options = {}
+	for _, n in nav.nodes do
+		if n[costKey] < math.huge then
+			local d = flat(n.pos - pos).Magnitude
+			table.insert(options, { node = n, d = d })
+			if d < nearestD then
+				nearest, nearestD = n, d
+			end
+		end
+	end
+	if not nearest then
+		return pos
+	end
+	table.sort(options, function(a, b)
+		return a.d < b.d
+	end)
+	for k = 1, math.min(#options, 8) do
+		if ArenaNav.clearLine(arena, pos, options[k].node.pos, 1.4) then
+			return pos
+		end
+	end
+	return Vector3.new(nearest.pos.X, pos.Y, nearest.pos.Z)
+end
+
 -- the point an enemy on a route should walk to now (advancing past reached / overshot points);
 -- nil once the route is done (walk straight at the Baddie)
 function ArenaNav.goal(e, pos, arena)

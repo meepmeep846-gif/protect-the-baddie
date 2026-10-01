@@ -712,6 +712,9 @@ spawnEnemy = function(match, id, isBoss, atPosition, allowElite, lane)
 		-- out of a spawn tunnel (never next to a player), along one of the arena's lanes
 		lane = lane or ArenaNav.pickLane(arena, wave, isBoss, playerPositions(match))
 		pos = ArenaNav.spawnPoint(lane)
+	elseif not lane then
+		-- summons / splits: never inside a sealed-off area (Lava Rave's moat, behind a wall)
+		pos = ArenaNav.snap(arena, pos, isBoss)
 	end
 	local rootH = model:GetAttribute("RootHeight") or 3
 	local lookAt = Vector3.new(arena.origin.X + 0.01, pos.Y + rootH, arena.origin.Z)

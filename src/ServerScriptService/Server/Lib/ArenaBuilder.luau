@@ -25,6 +25,7 @@ local TUNNEL = 26 -- tunnel depth behind the wall line
 local SPAWN_DEPTH = 15 -- enemies appear this far behind the wall line
 ArenaBuilder.RADIUS = R
 ArenaBuilder.BARRIER_GROUP = "ArenaBarrier" -- collides with players, not with the Enemies group
+ArenaBuilder.ENEMY_GUARD_GROUP = "EnemyGuard" -- collides with enemies, not with players (Default)
 
 local GATES = { 0, 90, 180, 270 }
 
@@ -229,26 +230,6 @@ local function speakerStack(model, pos, a, color)
 		cone:SetAttribute("PulseScale", 0.15)
 		K.tag(cone, "Pulse")
 	end
-end
-
-local function rock(model, pos, size, color)
-	K.part(model, "Rock", V(size, size * 0.8, size * 1.1), CFrame.new(pos + V(0, size * 0.3, 0)) * CFrame.Angles(math.random() * 0.5, math.random() * 6, math.random() * 0.5), color, Enum.Material.Rock)
-end
-
-local function lavaPool(model, pos, radius)
-	local pool = K.part(model, "Lava", V(0.25, radius * 2, radius * 2), CFrame.new(pos + V(0, 0.1, 0)) * K.ROT_UP, rgb(255, 110, 20), NEON, { shape = K.CYL, canCollide = false })
-	K.part(model, "LavaCrust", V(0.2, radius * 2 + 1.2, radius * 2 + 1.2), CFrame.new(pos + V(0, 0.06, 0)) * K.ROT_UP, rgb(40, 30, 30), Enum.Material.Basalt, { shape = K.CYL, canCollide = false })
-	K.light(pool, rgb(255, 120, 30), 18, 2)
-	local embers = Instance.new("ParticleEmitter")
-	embers.Color = ColorSequence.new(rgb(255, 200, 80), rgb(255, 60, 20))
-	embers.LightEmission = 1
-	embers.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.3), NumberSequenceKeypoint.new(1, 0) })
-	embers.Speed = NumberRange.new(3, 7)
-	embers.SpreadAngle = Vector2.new(25, 25)
-	embers.EmissionDirection = Enum.NormalId.Right
-	embers.Lifetime = NumberRange.new(1, 2)
-	embers.Rate = 10
-	embers.Parent = pool
 end
 
 ----------------------------------------------------------------------
@@ -1257,6 +1238,231 @@ local function hauntedDress(model, o, L)
 end
 
 ----------------------------------------------------------------------
+-- LAVA RAVE pieces
+----------------------------------------------------------------------
+local LAVA = rgb(255, 110, 25)
+local BASALT = rgb(52, 44, 46)
+local MOAT_IN, MOAT_OUT = 28, 38 -- the lava moat ring
+local MESA_H = 9
+
+-- a box given in a quadrant's (u, v) frame: u along gate G's avenue, v along gate G+90's
+local function quadBox(model, name, o, G, u0, u1, v0, v1, h, color, material)
+	local du = V(math.cos(math.rad(G)), 0, math.sin(math.rad(G)))
+	local dv = V(math.cos(math.rad(G + 90)), 0, math.sin(math.rad(G + 90)))
+	local c = o + du * ((u0 + u1) / 2) + dv * ((v0 + v1) / 2) + V(0, h / 2, 0)
+	-- right-handed frame: X = du, Y = up, Z = du x up = dv
+	local cf = CFrame.fromMatrix(c, du, V(0, 1, 0), dv)
+	return K.part(model, name, V(u1 - u0, h, v1 - v0), cf, color, material)
+end
+
+local function quadPoint(o, G, u, v, y)
+	local du = V(math.cos(math.rad(G)), 0, math.sin(math.rad(G)))
+	local dv = V(math.cos(math.rad(G + 90)), 0, math.sin(math.rad(G + 90)))
+	return o + du * u + dv * v + V(0, y or 0, 0)
+end
+
+-- the mesa in the quadrant between gates G and G+90: three basalt blocks whose sides are the
+-- canyon walls of both avenues (22 studs apart); the top is a perch with a ramp + a bounce pad
+local function mesa(model, o, G, k)
+	local h = MESA_H
+	local rock = rgb(96, 72, 64):Lerp(rgb(112, 80, 66), (k % 2) * 0.5)
+	quadBox(model, "Mesa", o, G, 46, 80, 11, 32, h, rock, Enum.Material.Basalt)
+	quadBox(model, "Mesa", o, G, 11, 32, 46, 80, h, rock, Enum.Material.Basalt)
+	quadBox(model, "Mesa", o, G, 32, 60, 32, 60, h, rock, Enum.Material.Basalt)
+	-- glowing rims along the canyon edges: you can read the perches from anywhere
+	for _, e in { { 46, 80, 11, 11.6 }, { 11, 11.6, 46, 80 } } do
+		local strip2 = quadBox(model, "MesaRim", o, G, e[1], e[2], e[3], e[4], 0.3, LAVA, NEON)
+		strip2.CFrame += V(0, h + 0.1, 0)
+		strip2.CanCollide = false
+		strip2.CastShadow = false
+	end
+	-- glowing seams + crust on top
+	for _, b in { { 46, 80, 11, 32 }, { 11, 32, 46, 80 }, { 32, 60, 32, 60 } } do
+		quadBox(model, "MesaCrust", o, G, b[1] + 0.5, b[2] - 0.5, b[3] + 0.5, b[4] - 0.5, 0.25, rgb(70, 58, 56), Enum.Material.CrackedLava).CFrame += V(0, h, 0)
+	end
+	-- the ramp: up the outer face of the middle block
+	local top = quadPoint(o, G, 60, 46, h)
+	local du = V(math.cos(math.rad(G)), 0, math.sin(math.rad(G)))
+	K.ramp(model, "MesaRamp", top, du, 17, 7, rgb(70, 58, 56), Enum.Material.Basalt)
+	-- a lava-vent bounce pad by the inner corner, launching onto the mesa
+	local padPos = quadPoint(o, G, 29.5, 29.5)
+	local pad = K.part(model, "BouncePad", V(0.6, 5, 5), CFrame.new(padPos + V(0, 0.3, 0)) * K.ROT_UP, LAVA, NEON, { shape = K.CYL })
+	pad:SetAttribute("BouncePower", 86)
+	K.tag(pad, "Bounce")
+	K.part(model, "BounceRing", V(0.5, 6.4, 6.4), CFrame.new(padPos + V(0, 0.2, 0)) * K.ROT_UP, rgb(30, 25, 28), Enum.Material.Basalt, { shape = K.CYL, canCollide = false })
+	-- decor on the plateau: a glowing lava pool, boulders, a crystal
+	local pool = quadPoint(o, G, 50, 50, h + 0.15)
+	K.part(model, "MesaLava", V(0.2, 9, 9), CFrame.new(pool) * K.ROT_UP, LAVA, NEON, { shape = K.CYL, canCollide = false, shadow = false })
+	for i, uv in { { 72, 22 }, { 22, 72 }, { 40, 56 } } do
+		local p = quadPoint(o, G, uv[1], uv[2], h)
+		K.part(model, "Boulder", V(3 + i, 2.4 + i * 0.5, 3.4 + i), CFrame.new(p + V(0, 1, 0)) * CFrame.Angles(0.3 * i, i * 1.3, 0.2), rock:Lerp(rgb(0, 0, 0), 0.15), Enum.Material.Rock, { canCollide = false })
+	end
+end
+
+-- a stone bridge over the moat on an avenue
+local function lavaBridge(model, o, G)
+	local a, b = P(o, G, MOAT_OUT + 1.5), P(o, G, MOAT_IN - 1.5)
+	local len = (b - a).Magnitude
+	local cf = CFrame.lookAt((a + b) / 2, b)
+	K.part(model, "Bridge", V(14, 0.4, len), cf * CFrame.new(0, 0.2, 0), rgb(95, 85, 85), Enum.Material.Cobblestone, { canCollide = false })
+	for _, s in { -1, 1 } do
+		K.part(model, "BridgeRail", V(0.8, 1.6, len), cf * CFrame.new(s * 7.4, 0.8, 0), rgb(70, 62, 64), Enum.Material.Basalt, { canCollide = false })
+		K.part(model, "BridgeGlow", V(0.3, 0.2, len), cf * CFrame.new(s * 7.4, 1.65, 0), LAVA, NEON, { canCollide = false, shadow = false })
+		for _, z in { -len / 2, len / 2 } do
+			local post = K.part(model, "BridgePost", V(1.4, 3.4, 1.4), cf * CFrame.new(s * 7.4, 1.7, z), rgb(70, 62, 64), Enum.Material.Basalt, { canCollide = false })
+			K.light(K.ball(model, "BridgeTorch", 1, post.CFrame.Position + V(0, 2.2, 0), LAVA, NEON, { canCollide = false }), LAVA, 14, 1.1)
+		end
+		-- enemies can't step off the bridge into the moat (players can)
+		K.blocker(model, "BridgeGuard", V(1, 20, len + 1), cf * CFrame.new(s * 7.2, 10, 0), ArenaBuilder.ENEMY_GUARD_GROUP)
+	end
+end
+
+local function lavaLayout(model, o, T)
+	-- THE DEFENCE RING: a lava moat round her DJ floor. Enemies can only cross on the 4 bridges
+	-- (invisible enemy guards line the banks); players can run straight over the crust.
+	local bridges = { [0] = 7, [90] = 7, [180] = 7, [270] = 7 }
+	K.part(model, "LavaMoat", V(0.12, MOAT_OUT * 2, MOAT_OUT * 2), CFrame.new(o + V(0, 0.05, 0)) * K.ROT_UP, rgb(255, 120, 40), Enum.Material.CrackedLava, { shape = K.CYL, canCollide = false, shadow = false })
+	K.part(model, "DJFloor", V(0.12, MOAT_IN * 2, MOAT_IN * 2), CFrame.new(o + V(0, 0.07, 0)) * K.ROT_UP, rgb(40, 34, 38), Enum.Material.DiamondPlate, { shape = K.CYL, canCollide = false, shadow = false })
+	for _, r in { MOAT_IN, MOAT_OUT } do
+		K.arcWall(model, "MoatGlow", o, r, 0.3, 0.5, bridges, LAVA, NEON, { maxSeg = 10, canCollide = false })
+		K.arcWall(model, "MoatGuard", o, r, 20, 1, bridges, nil, nil, { invisible = true, group = ArenaBuilder.ENEMY_GUARD_GROUP, maxSeg = 12 })
+	end
+	for _, G in GATES do
+		lavaBridge(model, o, G)
+	end
+	-- glowing vents + embers on the moat
+	for i = 0, 3 do
+		local vent = K.part(model, "LavaVent", V(0.2, 5, 5), CFrame.new(P(o, i * 90 + 45, (MOAT_IN + MOAT_OUT) / 2, 0.12)) * K.ROT_UP, rgb(255, 180, 60), NEON, { shape = K.CYL, canCollide = false, shadow = false })
+		K.light(vent, LAVA, 22, 1.6)
+		local embers = Instance.new("ParticleEmitter")
+		embers.Color = ColorSequence.new(rgb(255, 210, 90), rgb(255, 60, 20))
+		embers.LightEmission = 1
+		embers.Size = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.35), NumberSequenceKeypoint.new(1, 0) })
+		embers.Speed = NumberRange.new(4, 9)
+		embers.SpreadAngle = Vector2.new(30, 30)
+		embers.EmissionDirection = Enum.NormalId.Right
+		embers.Lifetime = NumberRange.new(1, 2.2)
+		embers.Rate = 8
+		embers.Parent = vent
+	end
+	-- the mesas: canyon walls along every avenue, perches on top
+	for k, G in GATES do
+		mesa(model, o, G, k)
+	end
+	-- lanes: straight down each canyon and over its bridge (the intro cutscene films the
+	-- south canyon, so that one must stay straight)
+	local lanes = {}
+	for _, G in GATES do
+		local main = G == 90 or G == 270
+		table.insert(lanes, lane(o, G, { { 0, R - 10 }, { 0, 60 }, { 0, MOAT_OUT + 4 }, { 0, MOAT_IN - 6 }, { 0, 14 } }, { minWave = if main then 1 else 3, boss = main }))
+	end
+	return { lanes = lanes, spawnAngles = { 45, 135, 225, 315 }, spawnRadius = 13 }
+end
+
+local function lavaDress(model, o, L)
+	-- glowing cracks across the canyons + the DJ floor rings
+	for i = 0, 15 do
+		local a = i / 16 * math.pi * 2 + 0.1
+		local from = at(o, a, 42 + (i % 3) * 4, 0.06)
+		local to = at(o, a + 0.05, 86 - (i % 4) * 5, 0.06)
+		K.beam(model, "Crack", from, to, 0.35, LAVA, NEON, { canCollide = false, shadow = false })
+	end
+	for _, r in { 10, 16, 22 } do
+		K.arcWall(model, "FloorRing", o, r, 0.12, 0.35, nil, if r == 16 then C.Pink else LAVA, NEON, { maxSeg = 10, canCollide = false })
+	end
+	-- speaker stacks on her DJ floor (between the bridges)
+	for d, deg in { 45, 135, 225, 315 } do
+		speakerStack(model, P(o, deg, 21), math.rad(-deg - 90), if d % 2 == 0 then C.Orange else C.Pink)
+	end
+	-- the light truss over the DJ floor with moving heads (client spins the heads)
+	K.arcWall(model, "Truss", o + V(0, 22, 0), 20, 1, 1, nil, rgb(60, 60, 70), Enum.Material.Metal, { maxSeg = 10, canCollide = false })
+	for i = 0, 7 do
+		local deg = i * 45 + 22.5
+		K.part(model, "TrussLeg", V(22, 1, 1), CFrame.new(P(o, deg, 20, 11)) * K.ROT_UP, rgb(60, 60, 70), Enum.Material.Metal, { canCollide = false })
+		local head = K.part(model, "MovingHead", V(1.6, 1.6, 2.4), CFrame.new(P(o, deg, 20, 21)), if i % 2 == 0 then C.Pink else C.Cyan, NEON, { canCollide = false, shadow = false })
+		head:SetAttribute("SpinSpeed", if i % 2 == 0 then 1.4 else -1.4)
+		K.tag(head, "Spin")
+	end
+	-- the fossil rib arch over the east canyon (a landmark: "THE RIBCAGE")
+	for i = 0, 5 do
+		local r = 56 + i * 5
+		local base = P(o, 0, r)
+		local dir = (base - o).Unit
+		local side = V(-dir.Z, 0, dir.X)
+		for _, s in { -1, 1 } do
+			local foot = base + side * (s * 10.5) + V(0, MESA_H, 0)
+			local mid = base + side * (s * 6) + V(0, MESA_H + 9 - i * 0.6, 0)
+			K.beam(model, "Rib", foot, mid, 1.4, rgb(235, 225, 200), Enum.Material.SmoothPlastic, { canCollide = false })
+			K.beam(model, "Rib", mid, base + V(0, MESA_H + 11 - i * 0.7, 0), 1.1, rgb(235, 225, 200), Enum.Material.SmoothPlastic, { canCollide = false })
+		end
+	end
+	K.beam(model, "Spine", P(o, 0, 54, MESA_H + 11.5), P(o, 0, 84, MESA_H + 7.5), 1.6, rgb(225, 215, 190), Enum.Material.SmoothPlastic, { canCollide = false })
+	local skull = P(o, 0, 50, MESA_H + 10)
+	K.part(model, "Skull", V(5, 4, 7), CFrame.lookAt(skull, o + V(0, MESA_H + 6, 0)), rgb(240, 232, 210), Enum.Material.SmoothPlastic, { canCollide = false })
+	for _, s in { -1, 1 } do
+		local eye = K.ball(model, "SkullEye", 1.2, (CFrame.lookAt(skull, o + V(0, MESA_H + 6, 0)) * CFrame.new(s * 1.4, 0.6, -3.4)).Position, LAVA, NEON, { canCollide = false })
+		eye.CastShadow = false
+	end
+	-- laser pylons on the mesas, beams criss-crossing the sky
+	local tips = {}
+	for k, G in GATES do
+		local p = quadPoint(o, G, 66, 26, MESA_H)
+		K.part(model, "Pylon", V(1.6, 16, 1.6), CFrame.new(p + V(0, 8, 0)), rgb(30, 25, 30), Enum.Material.Metal, { canCollide = false })
+		local tip = K.ball(model, "PylonTip", 2, p + V(0, 16.5, 0), if k % 2 == 0 then C.Pink else C.Cyan, NEON, { canCollide = false })
+		K.light(tip, tip.Color, 18, 1.4)
+		table.insert(tips, tip)
+	end
+	for i = 1, 4 do
+		local a, b = tips[i], tips[(i + 1) % 4 + 1]
+		K.beam(model, "Laser", a.CFrame.Position, b.CFrame.Position, 0.22, a.Color, NEON, { canCollide = false, shadow = false })
+	end
+	-- dino bones scattered in the canyons' mouths (decor)
+	for _, G in GATES do
+		K.part(model, "Bone", V(0.7, 0.7, 4.2), CFrame.new(P(o, G + 9, 86, 0.35)) * CFrame.Angles(0, math.rad(G + 30), 0), rgb(240, 235, 220), nil, { canCollide = false })
+		K.ball(model, "BoneEnd", 1.1, P(o, G + 9, 86, 0.4) + V(1.2, 0, 1.2), rgb(240, 235, 220), nil, { canCollide = false })
+	end
+	-- outside: a basalt plain with lava rivers, the DJ mega-stage and an erupting volcano
+	outerGround(model, o, 255, rgb(40, 34, 36), Enum.Material.Basalt, -0.2)
+	for i = 0, 5 do
+		local a = i * 60 + 20
+		strip(model, "LavaRiver", P(o, a, 110), P(o, a + 12, 250), 9, LAVA, NEON, -0.15)
+	end
+	-- the mega-stage behind the north wall (gate at 270 deg)
+	local stagePos = P(o, 270, 150)
+	local scf = CFrame.lookAt(stagePos, V(o.X, stagePos.Y, o.Z))
+	K.part(model, "MegaStage", V(90, 10, 30), scf * CFrame.new(0, 5, 0), rgb(25, 22, 28), Enum.Material.Metal, { canCollide = false, shadow = false })
+	K.part(model, "MegaScreen", V(60, 30, 2), scf * CFrame.new(0, 32, 8), rgb(20, 16, 22), Enum.Material.Metal, { canCollide = false, shadow = false })
+	local screen = K.part(model, "MegaScreenGlow", V(56, 26, 0.5), scf * CFrame.new(0, 32, 6.8), rgb(255, 90, 40), NEON, { canCollide = false, shadow = false })
+	K.textLabel(K.surfaceGui(screen, Enum.NormalId.Front, 6), "LAVA RAVE", UDim2.fromScale(0.9, 0.5), UDim2.fromScale(0.05, 0.25), rgb(255, 240, 200), Enum.Font.LuckiestGuy)
+	for _, s in { -1, 1 } do
+		for i = 0, 3 do
+			local box = K.part(model, "MegaSpeaker", V(12, 10, 10), scf * CFrame.new(s * 40, 15 + i * 10, 0), rgb(20, 18, 24), Enum.Material.Metal, { canCollide = false, shadow = false })
+			local cone = K.part(model, "MegaCone", V(0.4, 7, 7), box.CFrame * CFrame.new(0, 0, -5.2) * K.ROT_FWD, if i % 2 == 0 then LAVA else C.Pink, NEON, { shape = K.CYL, canCollide = false, shadow = false })
+			cone:SetAttribute("PulseScale", 0.12)
+			K.tag(cone, "Pulse")
+		end
+	end
+	-- the volcano (south-west), smoking
+	local vpos = P(o, 135, 205)
+	for i, layer in { { 120, 22 }, { 90, 20 }, { 62, 18 }, { 38, 14 } } do
+		K.part(model, "Volcano", V(layer[2], layer[1], layer[1]), CFrame.new(vpos + V(0, (i - 1) * 18 + layer[2] / 2, 0)) * K.ROT_UP, rgb(60, 45, 42):Lerp(rgb(30, 24, 26), i / 5), Enum.Material.Basalt, { shape = K.CYL, canCollide = false, shadow = false })
+	end
+	local crater = K.part(model, "Crater", V(1, 30, 30), CFrame.new(vpos + V(0, 68.6, 0)) * K.ROT_UP, LAVA, NEON, { shape = K.CYL, canCollide = false, shadow = false })
+	K.light(crater, LAVA, 60, 3)
+	local smoke = Instance.new("ParticleEmitter")
+	smoke.Texture = "rbxasset://textures/particles/smoke_main.dds"
+	smoke.Color = ColorSequence.new(rgb(90, 70, 70), rgb(40, 34, 36))
+	smoke.Size = NumberSequence.new(14, 40)
+	smoke.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.5), NumberSequenceKeypoint.new(1, 1) })
+	smoke.Speed = NumberRange.new(8, 14)
+	smoke.Lifetime = NumberRange.new(8, 12)
+	smoke.SpreadAngle = Vector2.new(15, 15)
+	smoke.EmissionDirection = Enum.NormalId.Right
+	smoke.Rate = 2
+	smoke.Parent = crater
+end
+
+----------------------------------------------------------------------
 -- themes
 ----------------------------------------------------------------------
 local THEMES = {}
@@ -1310,37 +1516,15 @@ THEMES.HauntedProm = {
 }
 
 THEMES.LavaRave = {
-	floor = rgb(48, 42, 46), floorMat = Enum.Material.Basalt,
-	plaza = rgb(30, 26, 30), plazaMat = Enum.Material.DiamondPlate,
+	floor = rgb(50, 43, 46), floorMat = Enum.Material.Basalt,
+	plaza = rgb(36, 30, 34), plazaMat = Enum.Material.DiamondPlate, plazaRadius = 12,
 	stage = rgb(255, 150, 70), rim = C.Orange,
-	wall = rgb(70, 55, 50), trim = C.Orange, wallMat = Enum.Material.Rock, wallHeight = 16,
-	path = rgb(60, 52, 55), pathMat = Enum.Material.Slate, pathEdge = C.Orange,
+	wall = rgb(66, 54, 52), trim = C.Orange, wallMat = Enum.Material.Basalt, wallHeight = 16,
+	tunnel = rgb(40, 33, 34), tunnelMat = Enum.Material.Basalt,
+	path = rgb(60, 52, 55), pathMat = Enum.Material.Slate,
 	gate = rgb(40, 32, 35), gateMat = Enum.Material.Basalt, gateGlow = C.Orange,
-	dress = function(model, o)
-		-- glowing cracks across the floor (flat, walk right over them)
-		for i = 0, 15 do
-			local a = i / 16 * math.pi * 2 + 0.1
-			local from = at(o, a, 20 + (i % 3) * 6, 0.05)
-			local to = at(o, a + 0.12, 50 + (i % 4) * 8, 0.05)
-			K.beam(model, "Crack", from, to, 0.35, rgb(255, 110, 20), NEON, { canCollide = false, shadow = false })
-		end
-		for d, a in DIAGONALS do
-			lavaPool(model, at(o, a, 56), 7)
-			rock(model, at(o, a + 0.25, 74), 7, rgb(70, 55, 50))
-			rock(model, at(o, a - 0.22, 80), 9, rgb(60, 48, 45))
-			rock(model, at(o, a + 0.12, 38), 4, rgb(80, 60, 55))
-			speakerStack(model, at(o, a, 86), a + math.pi / 2, if d % 2 == 0 then C.Orange else C.Pink)
-			-- laser pylons with a beam across the sky
-			local p1 = at(o, a + 0.4, 88)
-			K.part(model, "Pylon", V(1.6, 20, 1.6), CFrame.new(p1 + V(0, 10, 0)), rgb(30, 25, 30), Enum.Material.Metal)
-			local tip = K.ball(model, "PylonTip", 2, p1 + V(0, 20.5, 0), if d % 2 == 0 then C.Pink else C.Cyan, NEON)
-			K.light(tip, tip.Color, 16, 1.5)
-			local p2 = at(o, a + 0.4 + math.pi * 0.5, 88) + V(0, 20.5, 0)
-			K.beam(model, "Laser", p1 + V(0, 20.5, 0), p2, 0.25, if d % 2 == 0 then C.Pink else C.Cyan, NEON, { canCollide = false, shadow = false })
-			-- bones
-			K.part(model, "Bone", V(0.6, 0.6, 4), CFrame.new(at(o, a - 0.1, 46, 0.3)) * CFrame.Angles(0, a, 0), rgb(240, 235, 220), nil, { canCollide = false })
-		end
-	end,
+	layout = lavaLayout,
+	dress = lavaDress,
 }
 
 ----------------------------------------------------------------------

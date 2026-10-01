@@ -23,6 +23,7 @@ PLAYER_HOP = 3.6  # players hop over anything lower than this
 STAGE_STOP = 8.5  # enemies stop this far from the centre (reach + stage radius)
 BUDGET = {"parts": 1500, "lights": 48, "emitters": 16}
 BARRIER_GROUP = "ArenaBarrier"
+GUARD_GROUP = "EnemyGuard"  # blocks enemies only
 DESTINATION = {"Stage", "StageRim"}  # enemies walk up to her stage and stop there
 
 
@@ -140,10 +141,12 @@ class Obstacle:
         return math.hypot(self.cx - qx, self.cz - qz) <= self.rad + margin
 
 
-def blocking(parts, ground, lo, hi):
+def blocking(parts, ground, lo, hi, players=False):
     out = []
     for p in parts:
         if not p["cc"] or p.get("cg") == BARRIER_GROUP:
+            continue
+        if players and p.get("cg") == GUARD_GROUP:
             continue
         ob = Obstacle(p, ground)
         if ob.top > lo and ob.bottom < hi:
@@ -199,7 +202,7 @@ def check_arena(nav, dump, report):
                 errors.append(f"enemy spawn at gate {ln['gate']} blocked by {ob.name}")
 
     # player spawns
-    player_obs = blocking(parts, oy, 0.45, 6.5)
+    player_obs = blocking(parts, oy, 0.45, 6.5, players=True)
     for i, sp in enumerate(nav["spawns"]):
         s = (sp[0], sp[2])
         for ob in player_obs:

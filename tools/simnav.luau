@@ -206,6 +206,8 @@ for _, arena in MapBuilder.arenas do
 		local p = flat(arena.origin) + V(math.cos(a) * r, 0, math.sin(a) * r)
 		-- the last 80 drops are boss-sized bodies
 		local body = if drops >= 400 then 4.4 else 1.2
+		-- the game snaps summons/splits out of sealed-off areas the same way
+		p = flat(ArenaNav.snap(arena, p, body > 3))
 		if not blockedAt(obs, p, body + 0.4) then
 			drops += 1
 			local ok, t, st, hops = simulate(arena, obs, p, nil, body, 9)

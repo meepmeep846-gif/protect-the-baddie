@@ -112,14 +112,16 @@ function MapBuilder.init()
 			p:Destroy()
 		end
 	end
-	-- spawn-tunnel barriers stop players but let enemies walk through
-	for _, group in { "Enemies", ArenaBuilder.BARRIER_GROUP } do
+	-- spawn-tunnel barriers stop players but let enemies walk through; enemy guards (Lava Rave's
+	-- moat) stop enemies but let players walk through
+	for _, group in { "Enemies", ArenaBuilder.BARRIER_GROUP, ArenaBuilder.ENEMY_GUARD_GROUP } do
 		pcall(function()
 			PhysicsService:RegisterCollisionGroup(group)
 		end)
 	end
 	pcall(function()
 		PhysicsService:CollisionGroupSetCollidable(ArenaBuilder.BARRIER_GROUP, "Enemies", false)
+		PhysicsService:CollisionGroupSetCollidable(ArenaBuilder.ENEMY_GUARD_GROUP, "Default", false)
 	end)
 	local world = Instance.new("Folder")
 	world.Name = "World"
