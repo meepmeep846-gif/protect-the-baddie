@@ -935,6 +935,17 @@ function Client.build(opts)
 	return Client
 end
 
+-- switch the simulated device's input: "Mouse" | "Touch" | "Gamepad"
+function Client.setInput(mode)
+	local uis = Client.services.UserInputService
+	set(uis, "TouchEnabled", mode == "Touch")
+	set(uis, "KeyboardEnabled", mode ~= "Touch")
+	set(uis, "MouseEnabled", mode == "Mouse")
+	set(uis, "GamepadEnabled", mode == "Gamepad")
+	Client.lastInput = if mode == "Touch" then Enum.UserInputType.Touch elseif mode == "Gamepad" then Enum.UserInputType.Gamepad1 else Enum.UserInputType.MouseMovement
+	Sim.fireEvent(uis, "LastInputTypeChanged", Client.lastInput)
+end
+
 function Client.spawnCharacter()
 	local char = makeCharacter(Client.player)
 	char.Parent = Client.workspace

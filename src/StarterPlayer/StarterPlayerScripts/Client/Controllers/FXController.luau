@@ -13,6 +13,7 @@ local Net = require(Shared.Net)
 local Lib = script.Parent.Parent.Lib
 local UIKit = require(Lib.UIKit)
 local Sound = require(Lib.Sound)
+local Settings = require(Lib.Settings)
 
 local FX = {}
 
@@ -107,6 +108,9 @@ end
 FX.floatingText = floatingText
 
 function FX.damageNumber(pos, amount, crit, armored)
+	if not Settings.get("DamageNumbers") then
+		return
+	end
 	if crit then
 		floatingText(pos, "CRIT " .. tostring(amount), C.Yellow, { size = Vector2.new(170, 58), stroke = 3 })
 	elseif armored then
@@ -184,6 +188,9 @@ end
 
 local shakeUntil, shakePower = 0, 0
 function FX.shake(power, duration)
+	if not Settings.get("Shake") then
+		return
+	end
 	shakePower = math.max(shakePower, power or 0.6)
 	shakeUntil = math.max(shakeUntil, os.clock() + (duration or 0.4))
 end
@@ -198,6 +205,9 @@ function FX.shakeAt(pos, power, duration, range)
 end
 
 function FX.flash(color, from, duration)
+	if not Settings.get("Flashes") then
+		return
+	end
 	local _, root = UIKit.screen()
 	local f = Instance.new("Frame")
 	f.BackgroundColor3 = color

@@ -76,6 +76,18 @@ local DEFAULT = {
 	pity = 0,
 	firstWinDay = 0,
 	obbyDay = 0,
+	settings = {}, -- client preferences (audio, effects, UI size); see SETTINGS_SCHEMA
+}
+
+-- the only keys a client may store, with their type and allowed range. Purely cosmetic:
+-- nothing here can affect gameplay, rewards or other players.
+local SETTINGS_SCHEMA = {
+	Music = { kind = "number", min = 0, max = 1 },
+	Sfx = { kind = "number", min = 0, max = 1 },
+	UIScale = { kind = "number", min = 0.85, max = 1.15 },
+	Shake = { kind = "boolean" },
+	Flashes = { kind = "boolean" },
+	DamageNumbers = { kind = "boolean" },
 }
 
 local MIGRATIONS = {
@@ -465,6 +477,7 @@ function PlayerData.snapshot(player)
 		firstWinDay = data.firstWinDay,
 		obbyDay = data.obbyDay,
 		rebirthNeed = Util.rebirthLevelNeeded(data.rebirths),
+		settings = Util.deepCopy(data.settings),
 	}
 end
 
@@ -580,6 +593,26 @@ function PlayerData.init()
 		if Guard.allow(player, "RequestState", 1, 3) and profiles[player] then
 			PlayerData.sync(player)
 		end
+	end)
+
+	Net.get("SaveSettings").OnServerEvent:Connect(function(player, incoming)
+		if not Guard.allow(player, "SaveSettings", 0.5, 4) or type(incoming) ~= "table" then
+			return
+		end
+		local data = PlayerData.get(player)
+		if not data then
+			return
+		end
+		local clean = {}
+		for key, rule in SETTINGS_SCHEMA do
+			local v = rawget(incoming, key)
+			if rule.kind == "number" and Util.isFiniteNumber(v) then
+				clean[key] = math.clamp(v, rule.min, rule.max)
+			elseif rule.kind == "boolean" and type(v) == "boolean" then
+				clean[key] = v
+			end
+		end
+		data.settings = clean -- saved with the next autosave / on leave; no resync needed
 	end)
 
 	game:BindToClose(function()

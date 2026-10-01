@@ -216,7 +216,7 @@ function CratesUI.render()
 		UIKit.setButton(btn, btn:GetAttribute("Caption"), if name == tab then "Purple" else "PanelLight", false)
 	end
 	if data then
-		panel.Title.Text = `GLAM GACHA  •  {Util.formatNumber(data.gems or 0)} GEMS`
+		UIKit.getPanel(panel).setTitle(`GLAM GACHA  •  {Util.formatNumber(data.gems or 0)} GEMS`)
 	end
 end
 

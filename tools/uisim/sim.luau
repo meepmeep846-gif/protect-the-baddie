@@ -400,7 +400,12 @@ local function propChanged(p, key)
 	if s then
 		s:Fire()
 	end
-	fireEvent(p, "Changed", key)
+	if key == "Value" and isA(p, "ValueBase") then
+		-- Value objects pass the new value to Changed, not the property name
+		fireEvent(p, "Changed", p.Value)
+	else
+		fireEvent(p, "Changed", key)
+	end
 end
 
 local newInstance
@@ -1376,6 +1381,17 @@ end
 ----------------------------------------------------------------------
 function Sim.now()
 	return clock
+end
+
+-- change the simulated window size and notify anything listening for size changes
+function Sim.setViewport(w, h)
+	Sim.viewport = Vector2.new(w, h)
+	layoutVersion += 1
+	for p, rec in data do
+		if not rec.destroyed and rec.propSignals.AbsoluteSize and isA(p, "GuiBase2d") then
+			rec.propSignals.AbsoluteSize:Fire()
+		end
+	end
 end
 
 -- advance virtual time, ticking RenderStepped / Heartbeat at 60 fps

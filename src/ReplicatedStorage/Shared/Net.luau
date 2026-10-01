@@ -36,6 +36,7 @@ Net.Names = {
 	"ClaimAchievement",
 	"EquipTitle",
 	"ClaimWeekly",
+	"SaveSettings",
 	-- server -> client
 	"StateUpdate",
 	"SquadsUpdate",

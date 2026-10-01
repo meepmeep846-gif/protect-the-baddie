@@ -1,6 +1,8 @@
 --!nocheck
 -- uisim scenarios: each drives the client through a realistic flow and asserts on the UI.
 local Scenarios = {}
+local roblox = require("@lune/roblox")
+local UDim2, Vector2 = roblox.UDim2, roblox.Vector2
 
 local function boot(ctx, opts)
 	local Sim, Client = ctx.Sim, ctx.Client
@@ -249,6 +251,329 @@ list.tour = function(ctx)
 		print(string.format("    +%d %s", grown[i][2], grown[i][1]))
 	end
 	print("  instances alive:", Sim.instanceCount())
+end
+
+local Layout = require("./layout")
+local Render = require("./render")
+local fs = require("@lune/fs")
+
+-- write an HTML render of the current screen (turned into PNGs by run.luau)
+Scenarios.shots = {}
+local function shot(ctx, name, opts)
+	local dir = ctx.shotDir
+	if not dir then
+		return
+	end
+	opts = opts or {}
+	opts.fontDir = ctx.fontDir
+	opts.blur = opts.blur or (ctx.Client.services.Lighting:FindFirstChild("PanelBlur") and ctx.Client.services.Lighting.PanelBlur.Size > 1)
+	local html = Render.html(ctx.Client.player.PlayerGui, opts)
+	local path = dir .. "/" .. name .. ".html"
+	fs.writeFile(path, html)
+	table.insert(Scenarios.shots, path)
+end
+Scenarios.shot = shot
+
+local function ui(Client)
+	return Client.player.PlayerGui:FindFirstChild("BaddieUI")
+end
+Scenarios.ui = ui
+
+local function openPanels(Client)
+	local out = {}
+	local root = ui(Client).Root
+	for _, c in root:GetChildren() do
+		if c:IsA("Frame") and c.Visible and c:FindFirstChild("Fit") then
+			table.insert(out, c)
+		end
+	end
+	return out
+end
+Scenarios.openPanels = openPanels
+
+-- check HUD blocks + open panels at every resolution
+local function layoutSweep(ctx, label, containersFn)
+	local Sim, Client = ctx.Sim, ctx.Client
+	local total = 0
+	for _, res in Layout.RESOLUTIONS do
+		Client.setInput(if res.touch then "Touch" else "Mouse")
+		Sim.setViewport(res.w, res.h)
+		Sim.advance(0.3)
+		local screenGui = ui(Client)
+		local blocks = Layout.blocksOf(containersFn())
+		local problems = Layout.check(blocks, screenGui)
+		for _, panel in openPanels(Client) do
+			for _, p in Layout.check({ panel }, screenGui) do
+				table.insert(problems, p)
+			end
+		end
+		total += #problems
+		print(string.format("  layout %-14s %-12s %4dx%-4d  scale %.2f  canvas %dx%d  %s", label, res.name, res.w, res.h, ui(Client).Root.UIScale.Scale, ui(Client).Root.AbsoluteSize.X / ui(Client).Root.UIScale.Scale, ui(Client).Root.AbsoluteSize.Y / ui(Client).Root.UIScale.Scale, if #problems == 0 then "ok" else #problems .. " problem(s)"))
+		for _, p in problems do
+			print("      " .. p)
+		end
+	end
+	Client.setInput("Mouse")
+	Sim.setViewport(1920, 1080)
+	Sim.advance(0.3)
+	return total
+end
+Scenarios.layoutSweep = layoutSweep
+
+local function expect(ctx, cond, msg)
+	if not cond then
+		ctx.Sim.recordError("EXPECTATION FAILED: " .. msg)
+	end
+end
+Scenarios.expect = expect
+
+local function clickText(ctx, text, root)
+	local b = ctx.Client.buttonWithText(root or ui(ctx.Client), text)
+	expect(ctx, b ~= nil, "no rendered button with text '" .. text .. "'")
+	if b then
+		ctx.Client.click(b)
+		ctx.Sim.advance(0.6)
+	end
+	return b
+end
+Scenarios.clickText = clickText
+
+list.lobby = function(ctx)
+	local Sim, Client = ctx.Sim, ctx.Client
+	local server = enterLobby(ctx)
+	local root = ui(Client).Root
+	local hud = root:FindFirstChild("LobbyHUD")
+	step(ctx, "lobby HUD present", function()
+		expect(ctx, hud and hud.Visible, "LobbyHUD visible")
+		for _, name in { "Profile", "Coins", "Gems", "Stations", "QuestTracker", "PlayButton", "Corner" } do
+			expect(ctx, hud:FindFirstChild(name) ~= nil, "HUD has " .. name)
+		end
+	end)
+	layoutSweep(ctx, "lobby", function()
+		return { hud }
+	end)
+	step(ctx, "PLAY -> create squad", function()
+		clickText(ctx, "PLAY")
+		expect(ctx, root.SquadPanel.Visible, "squad panel opens from PLAY")
+		clickText(ctx, "CREATE SQUAD")
+		Sim.advance(0.5)
+		expect(ctx, Client.buttonWithText(root.SquadPanel, "START  1/4") ~= nil, "leader sees START")
+	end)
+	layoutSweep(ctx, "squad panel", function()
+		return {}
+	end)
+	step(ctx, "pick map + difficulty", function()
+		local content = root.SquadPanel.Pop.Panel.Content
+		local beach = Client.find(content, function(d)
+			return d.Name == "BeachParty" and d:IsA("TextButton")
+		end)
+		expect(ctx, beach ~= nil, "BeachParty card")
+		Client.click(beach)
+		Sim.advance(0.5)
+		expect(ctx, server.squads[1].map == "BeachParty", "map picked on server")
+		local hard = Client.find(root.SquadPanel.Pop.Panel.Content, function(d)
+			return d.Name == "Hard" and d:IsA("TextButton")
+		end)
+		Client.click(hard)
+		Sim.advance(0.5)
+		expect(ctx, server.squads[1].difficulty == "Hard", "difficulty picked on server")
+		local nightmare = Client.find(root.SquadPanel.Pop.Panel.Content, function(d)
+			return d.Name == "Nightmare" and d:IsA("TextButton")
+		end)
+		Client.click(nightmare)
+		Sim.advance(0.5)
+		expect(ctx, server.squads[1].difficulty == "Hard", "locked difficulty is refused")
+		local hudPlay = Client.buttonWithText(hud, "SQUAD 1/4")
+		expect(ctx, hudPlay ~= nil, "PLAY button shows the squad")
+	end)
+	step(ctx, "leave squad", function()
+		clickText(ctx, "LEAVE")
+		expect(ctx, server.squads[1] == nil, "left squad")
+		expect(ctx, Client.buttonWithText(root.SquadPanel, "CREATE SQUAD") ~= nil, "back to options")
+		Client.gamepadButton(Sim.EnumProxy.KeyCode.ButtonB)
+		Sim.advance(0.5)
+		expect(ctx, not root.SquadPanel.Visible, "ButtonB closes the panel")
+	end)
+	step(ctx, "settings: slider + switch + save", function()
+		local gear = Client.find(hud.Corner, function(d)
+			return d:IsA("TextButton") and d:FindFirstChild("Face") and d.Face:FindFirstChild("Icon") ~= nil and d.LayoutOrder == 2
+		end)
+		Client.click(gear)
+		Sim.advance(0.5)
+		expect(ctx, root.SettingsPanel.Visible, "settings opens")
+		local switch = Client.find(root.SettingsPanel, function(d)
+			return d.Name == "Toggle"
+		end)
+		Client.click(switch)
+		Sim.advance(2)
+		local saved = nil
+		for _, e in Client.remoteLog do
+			if e[1] == "SaveSettings" then
+				saved = e[2]
+			end
+		end
+		expect(ctx, saved ~= nil and saved.Shake == false, "SaveSettings sent with Shake=false")
+		clickText(ctx, "RESET")
+		expect(ctx, root.ConfirmDialog.Visible and root.SettingsPanel.Visible, "confirm stacks over settings")
+		clickText(ctx, "RESET", root.ConfirmDialog)
+		Sim.advance(2)
+		expect(ctx, not root.ConfirmDialog.Visible and root.SettingsPanel.Visible, "dialog closes, settings stays")
+		clickText(ctx, "DONE")
+		expect(ctx, not root.SettingsPanel.Visible, "DONE closes settings")
+	end)
+	step(ctx, "daily claim", function()
+		local tile = hud.Stations:FindFirstChild("Daily")
+		Client.click(tile)
+		Sim.advance(0.5)
+		expect(ctx, root.DailyPanel.Visible, "daily opens")
+		clickText(ctx, "CLAIM!")
+		Sim.advance(2.5)
+		local btn = Client.find(root.DailyPanel, function(d)
+			return d:IsA("TextButton") and d:GetAttribute("Disabled") == true
+		end)
+		expect(ctx, btn ~= nil, "claim button disabled with countdown after claiming")
+		Client.click(root.DailyPanel.Pop.Panel.Close)
+		Sim.advance(0.5)
+	end)
+	step(ctx, "quests claim", function()
+		Client.click(hud.Stations.Quests)
+		Sim.advance(0.5)
+		expect(ctx, root.QuestPanel.Visible, "quests open")
+		local coins0 = server.data.coins
+		clickText(ctx, "CLAIM")
+		Sim.advance(0.5)
+		expect(ctx, server.data.coins > coins0, "quest claimed")
+		local weekly = Client.find(root.QuestPanel, function(d)
+			return d.Name == "Tab_Weekly"
+		end)
+		Client.click(weekly)
+		Sim.advance(0.5)
+		Client.gamepadButton(Sim.EnumProxy.KeyCode.ButtonL1)
+		Sim.advance(0.5)
+		Client.click(root.QuestPanel.Pop.Panel.Close)
+		Sim.advance(0.5)
+	end)
+	step(ctx, "codes good + bad", function()
+		Client.click(hud.Stations.Codes)
+		Sim.advance(0.5)
+		local box = Client.find(root.CodesPanel, function(d)
+			return d:IsA("TextBox")
+		end)
+		clickText(ctx, "REDEEM")
+		box.Text = "BADDIE"
+		clickText(ctx, "REDEEM")
+		Sim.advance(0.5)
+		local result = Client.find(root.CodesPanel, function(d)
+			return d:IsA("TextLabel") and d.Text == "+500 coins!"
+		end)
+		expect(ctx, result ~= nil, "success message shown")
+		box.Text = "NOPE"
+		clickText(ctx, "REDEEM")
+		Sim.advance(0.5)
+		Client.click(root.CodesPanel.Pop.Panel.Close)
+		Sim.advance(0.5)
+	end)
+	step(ctx, "rapid open/close spam", function()
+		for i = 1, 20 do
+			Client.click(hud.Stations.Quests)
+			Client.click(hud.Stations.Daily)
+			Sim.advance(0.05)
+		end
+		Sim.advance(1)
+		local open = openPanels(Client)
+		expect(ctx, #open == 1, "exactly one panel open after spam (got " .. #open .. ")")
+		Client.click(root.Backdrop)
+		Sim.advance(0.5)
+		expect(ctx, #openPanels(Client) == 0, "backdrop click closes it")
+	end)
+end
+
+-- screenshots of every lobby screen
+list.gallery = function(ctx)
+	local Sim, Client = ctx.Sim, ctx.Client
+	enterLobby(ctx)
+	local root = ui(Client).Root
+	local hud = root.LobbyHUD
+	Sim.advance(4)
+	shot(ctx, "lobby_1080p")
+	Client.setInput("Touch")
+	Sim.setViewport(844, 390)
+	Sim.advance(1)
+	shot(ctx, "lobby_phone")
+	Client.setInput("Mouse")
+	Sim.setViewport(1920, 1080)
+	Sim.advance(1)
+	clickText(ctx, "PLAY")
+	Sim.advance(1)
+	shot(ctx, "squad_none")
+	clickText(ctx, "CREATE SQUAD")
+	Sim.advance(1)
+	shot(ctx, "squad_leader")
+	Client.gamepadButton(Sim.EnumProxy.KeyCode.ButtonB)
+	Sim.advance(1)
+	Client.click(hud.Stations.Daily)
+	Sim.advance(1)
+	shot(ctx, "daily")
+	Client.click(hud.Stations.Quests)
+	Sim.advance(1)
+	shot(ctx, "quests")
+	Client.click(hud.Stations.Codes)
+	Sim.advance(1)
+	shot(ctx, "codes")
+	Client.click(hud.Corner:GetChildren()[3] or hud.Corner:GetChildren()[2])
+	Sim.advance(1)
+	if not root.SettingsPanel.Visible then
+		for _, c in hud.Corner:GetChildren() do
+			if c:IsA("TextButton") and c.LayoutOrder == 2 then
+				Client.click(c)
+			end
+		end
+		Sim.advance(1)
+	end
+	shot(ctx, "settings")
+	clickText(ctx, "RESET")
+	Sim.advance(1)
+	shot(ctx, "confirm")
+	UIKit_closeAll = nil
+	Client.click(root.Backdrop)
+	Sim.advance(1)
+	Client.click(root.Backdrop)
+	Sim.advance(1)
+	for _, k in { "Shop", "Powers", "Crates", "Rebirth", "Awards", "Outfits" } do
+		Client.click(hud.Stations[k])
+		Sim.advance(1.5)
+		shot(ctx, "panel_" .. string.lower(k))
+		Client.click(root.Backdrop)
+		Sim.advance(1)
+	end
+end
+
+-- every icon, big, on the panel surface and on a coloured button face
+list.icons = function(ctx)
+	local Sim, Client = ctx.Sim, ctx.Client
+	enterLobby(ctx)
+	local env = Sim.envRequire
+	local lib = Client.player.PlayerScripts.Client.Lib
+	local UIKit = env(lib.UIKit)
+	local Icons = env(lib.Icons)
+	local root = ui(Client).Root
+	for _, c in root:GetChildren() do
+		if c:IsA("GuiObject") then
+			c.Visible = false
+		end
+	end
+	local sheet = UIKit.frame(root, { color = UIKit.Theme.Surface, size = UDim2.fromScale(1, 1), z = 900 })
+	sheet.Visible = true
+	local kinds = Icons.list()
+	local cols = 12
+	for i, kind in kinds do
+		local col, row = (i - 1) % cols, (i - 1) // cols
+		local cell = UIKit.frame(sheet, { color = if row % 2 == 0 then UIKit.Theme.Raised else UIKit.Theme.Accent.Pink, size = UDim2.fromOffset(100, 104), pos = UDim2.fromOffset(12 + col * 106, 12 + row * 112), radius = 12, z = 901 })
+		UIKit.icon(cell, kind, 64, UDim2.new(0.5, 0, 0, 8), { anchor = Vector2.new(0.5, 0), z = 902 })
+		UIKit.label(cell, kind, { style = "small", size = UDim2.new(1, -6, 0, 18), pos = UDim2.new(0, 3, 1, -22), color = UIKit.Theme.Text, z = 903, max = 14 })
+	end
+	Sim.advance(0.5)
+	shot(ctx, "icons")
 end
 
 function Scenarios.run(name, ctx)

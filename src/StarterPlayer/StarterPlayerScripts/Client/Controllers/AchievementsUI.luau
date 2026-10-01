@@ -148,7 +148,7 @@ function AchievementsUI.render()
 		total += #track.Tiers
 		claimedAll += (data.achievements and data.achievements[track.Id]) or 0
 	end
-	panel.Title.Text = `ACHIEVEMENTS  •  {claimedAll}/{total}`
+	UIKit.getPanel(panel).setTitle(`ACHIEVEMENTS  •  {claimedAll}/{total}`)
 end
 
 function AchievementsUI.open()

@@ -178,39 +178,53 @@ function Sound.musicName()
 	return currentName
 end
 
+-- music volume = user volume (settings) x on/off x temporary duck (big stings, game over)
 local musicOn = true
+local userMusic = 1
+local duckLevel = 1
 local duckToken = 0
-local duckTween = nil
+local duckValue = Instance.new("NumberValue")
+duckValue.Value = 1
+
+local function applyMusic()
+	musicGroup.Volume = (if musicOn then userMusic else 0) * duckLevel
+end
+
+duckValue:GetPropertyChangedSignal("Value"):Connect(function()
+	duckLevel = duckValue.Value
+	applyMusic()
+end)
 
 function Sound.setMusicOn(on)
 	musicOn = on
-	duckToken += 1
-	if duckTween then
-		duckTween:Cancel()
-		duckTween = nil
-	end
-	musicGroup.Volume = if on then 1 else 0
+	applyMusic()
 end
 
 function Sound.isMusicOn()
-	return musicOn
+	return musicOn and userMusic > 0.001
+end
+
+-- 0..1 (Settings)
+function Sound.setMusicVolume(v)
+	userMusic = math.clamp(v, 0, 1)
+	applyMusic()
+end
+
+-- 0..1 (Settings): sound effects + UI sounds
+function Sound.setSfxVolume(v)
+	v = math.clamp(v, 0, 1)
+	sfxGroup.Volume = v
+	uiGroup.Volume = v
 end
 
 -- duck the music briefly (big stings, game over)
 function Sound.duck(amount, duration)
-	if not musicOn then
-		return
-	end
 	duckToken += 1
 	local token = duckToken
-	if duckTween then
-		duckTween:Cancel()
-	end
-	musicGroup.Volume = math.min(musicGroup.Volume, 1 - (amount or 0.6))
+	duckValue.Value = math.min(duckValue.Value, 1 - (amount or 0.6))
 	task.delay(duration or 1.5, function()
-		if token == duckToken and musicOn then
-			duckTween = TweenService:Create(musicGroup, TweenInfo.new(0.8), { Volume = 1 })
-			duckTween:Play()
+		if token == duckToken then
+			TweenService:Create(duckValue, TweenInfo.new(0.8), { Value = 1 }):Play()
 		end
 	end)
 end

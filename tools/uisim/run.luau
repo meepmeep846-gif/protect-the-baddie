@@ -10,7 +10,27 @@ Sim.init(apiPath, srcPath)
 
 local Scenarios = require("./scenarios")
 Sim.trace = process.env.UISIM_TRACE ~= nil
-local ok, err = pcall(Scenarios.run, scenario, { Sim = Sim, Client = Client, FakeServer = FakeServer, src = srcPath, debugThreads = process.env.UISIM_THREADS ~= nil })
+local shotDir = process.env.UISIM_SHOTS
+local ok, err = pcall(Scenarios.run, scenario, {
+	Sim = Sim,
+	Client = Client,
+	FakeServer = FakeServer,
+	src = srcPath,
+	debugThreads = process.env.UISIM_THREADS ~= nil,
+	shotDir = shotDir,
+	fontDir = process.env.UISIM_FONTS,
+})
+if shotDir and #Scenarios.shots > 0 then
+	local args = { process.env.UISIM_SHOOT or "tools/uisim/shoot.js", shotDir }
+	for _, f in Scenarios.shots do
+		table.insert(args, f)
+	end
+	local res = process.exec("node", args)
+	print(res.stdout)
+	if not res.ok then
+		print(res.stderr)
+	end
+end
 if not ok then
 	print("SCENARIO CRASHED: " .. tostring(err))
 end

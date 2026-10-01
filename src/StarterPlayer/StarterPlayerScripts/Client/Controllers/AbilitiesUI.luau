@@ -155,7 +155,7 @@ render = function()
 		abilityCard(data, id, i)
 	end
 	if data then
-		panel.Title.Text = `POWER STUDIO  •  {Util.formatNumber(data.coins)} COINS`
+		UIKit.getPanel(panel).setTitle(`POWER STUDIO  •  {Util.formatNumber(data.coins)} COINS`)
 	end
 end
 

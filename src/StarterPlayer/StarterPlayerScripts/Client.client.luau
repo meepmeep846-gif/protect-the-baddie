@@ -3,6 +3,7 @@ local Lib = script:WaitForChild("Lib")
 local Controllers = script:WaitForChild("Controllers")
 
 local State = require(Lib:WaitForChild("State"))
+local Settings = require(Lib:WaitForChild("Settings"))
 
 local ORDER = {
 	"FXController",
@@ -18,6 +19,7 @@ local ORDER = {
 	"CratesUI",
 	"RebirthUI",
 	"AchievementsUI",
+	"SettingsUI",
 	"LobbyUI",
 	"MatchUI",
 	"Celebrations",
@@ -26,6 +28,7 @@ local ORDER = {
 }
 
 State.init()
+Settings.init()
 
 local loaded = {}
 for _, name in ORDER do

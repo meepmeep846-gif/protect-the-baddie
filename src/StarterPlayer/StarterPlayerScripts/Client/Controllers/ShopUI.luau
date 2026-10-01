@@ -344,7 +344,7 @@ function ShopUI.render()
 		UIKit.setButton(btn, btn:GetAttribute("Caption"), if name == currentTab then "Pink" else "PanelLight", false)
 	end
 	if data then
-		panel.Title.Text = `SHOP  •  {Util.formatNumber(data.coins)} COINS  •  {Util.formatNumber(data.gems or 0)} GEMS`
+		UIKit.getPanel(panel).setTitle(`SHOP  •  {Util.formatNumber(data.coins)} COINS  •  {Util.formatNumber(data.gems or 0)} GEMS`)
 	end
 end
 

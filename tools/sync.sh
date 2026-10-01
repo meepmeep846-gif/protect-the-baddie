@@ -17,6 +17,7 @@ case "${1:-}" in
     TMP="$(mktemp --suffix=.rbxl)"
     "$BIN" apply "$PLACE" "$ROOT/src" "$TMP" ${OPS:+"$OPS"}
     mv "$TMP" "$PLACE"
+    chmod 644 "$PLACE"
     ;;
   *)
     echo "usage: tools/sync.sh extract|build" >&2
