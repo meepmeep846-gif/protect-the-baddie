@@ -282,9 +282,12 @@ end
 
 local function optionCard(parent, title, desc, color, icon, pos, onClick)
 	local b = UIKit.Button(parent, "", { color = color, size = UDim2.new(0.5, -8, 0, 120), pos = pos, onClick = onClick, shine = true, radius = T.Radius.XL })
-	UIKit.icon(b.Face, icon, 64, UDim2.new(0, 22, 0.5, 0), { anchor = Vector2.new(0, 0.5), z = 5, rotation = -6 })
-	UIKit.label(b.Face, title, { style = "display", size = UDim2.new(1, -120, 0, 38), pos = UDim2.fromOffset(104, 18), alignX = "Left", max = 34, z = 6, strokeColor = T.inkFor(T.color(color)) })
-	UIKit.label(b.Face, desc, { style = "body", size = UDim2.new(1, -124, 0, 40), pos = UDim2.fromOffset(106, 58), alignX = "Left", alignY = "Top", color = T.Text, max = 17, z = 6 })
+	-- icon in a dark well, description in the card's ink colour: both readable on yellow too
+	local well = create("Frame", { Name = "IconWell", BackgroundColor3 = T.Ink, BackgroundTransparency = 0.4, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 16, 0.5, 0), Size = UDim2.fromOffset(78, 78), ZIndex = 4, Parent = b.Face })
+	UIKit.corner(well, "full")
+	UIKit.icon(well, icon, UDim2.fromScale(0.78, 0.78), UDim2.fromScale(0.5, 0.5), { anchor = Vector2.new(0.5, 0.5), z = 5, rotation = -6 })
+	UIKit.label(b.Face, title, { style = "display", size = UDim2.new(1, -120, 0, 38), pos = UDim2.fromOffset(108, 18), alignX = "Left", max = 34, z = 6, strokeColor = T.inkFor(T.color(color)) })
+	UIKit.label(b.Face, desc, { style = "body", size = UDim2.new(1, -124, 0, 40), pos = UDim2.fromOffset(110, 58), alignX = "Left", alignY = "Top", color = T.inkFor(T.color(color)), max = 17, z = 6 })
 	return b
 end
 
@@ -1054,7 +1057,7 @@ local function buildHud()
 		end
 	end)
 	playHint = UIKit.label(hud, "or walk into a MAP PORTAL", { style = "hud", size = UDim2.fromOffset(440, 24), pos = UDim2.new(0.5, 0, 1, -122), anchor = Vector2.new(0.5, 1), max = 19, name = "Hint" })
-	squadChip = UIKit.chip(hud, "users", "", { size = UDim2.fromOffset(340, 32), pos = UDim2.new(0.5, 0, 1, -122), anchor = Vector2.new(0.5, 1), color = T.Accent.Cyan, max = 17, bg = T.Ink, strokeColor = T.Accent.Cyan })
+	squadChip = UIKit.chip(hud, "users", "", { size = UDim2.fromOffset(340, 32), pos = UDim2.new(0.5, 0, 1, -122), anchor = Vector2.new(0.5, 1), color = T.Accent.Cyan, max = 17, bg = T.Ink, strokeColor = T.Accent.Cyan, alignX = "Center" })
 	squadChip.Visible = false
 
 	-- settings + invite (bottom right on PC, top right on touch so the jump button stays clear)
