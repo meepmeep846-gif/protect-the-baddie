@@ -205,26 +205,6 @@ local function tikiTorch(model, pos)
 	K.light(bowl, C.Orange, 14, 1.2)
 end
 
-local function gravestone(model, pos, a)
-	local cf = CFrame.new(pos) * CFrame.Angles(0, a, math.rad(math.random(-8, 8)))
-	local stone = rgb(120, 115, 130)
-	K.part(model, "Grave", V(3, 3.6, 0.8), cf * CFrame.new(0, 1.8, 0), stone, Enum.Material.Slate)
-	K.part(model, "GraveTop", V(0.8, 3, 3), cf * CFrame.new(0, 3.6, 0) * CFrame.Angles(0, math.rad(90), 0), stone, Enum.Material.Slate, { shape = K.CYL })
-	K.part(model, "Dirt", V(3, 0.3, 4.5), cf * CFrame.new(0, 0.1, -2.6), rgb(60, 45, 40), Enum.Material.Ground, { canCollide = false })
-end
-
-local function deadTree(model, pos)
-	local bark = rgb(55, 40, 45)
-	K.part(model, "Trunk", V(1.6, 10, 1.6), CFrame.new(pos + V(0, 5, 0)), bark, Enum.Material.Wood)
-	for i = 1, 5 do
-		local a = i * 1.3
-		local from = pos + V(0, 5 + i * 1.1, 0)
-		local to = from + V(math.cos(a) * 4, 2.5, math.sin(a) * 4)
-		K.beam(model, "Branch", from, to, 0.6 - i * 0.06, bark, Enum.Material.Wood)
-		K.beam(model, "Twig", to, to + V(math.cos(a + 1) * 1.6, 1.4, math.sin(a + 1) * 1.6), 0.25, bark, Enum.Material.Wood, { canCollide = false })
-	end
-end
-
 local function pumpkin(model, pos)
 	local p = K.ball(model, "Pumpkin", 2.2, pos + V(0, 1, 0), rgb(255, 120, 20), Enum.Material.SmoothPlastic)
 	K.part(model, "PumpkinStem", V(0.3, 0.6, 0.3), CFrame.new(pos + V(0, 2.3, 0)), rgb(60, 120, 40))
@@ -619,10 +599,10 @@ end
 
 -- a tiki bar section of the defence ring: bamboo counter + thatch skirt
 local function tikiRing(model, o, radius, openings)
-	local parts = K.arcWall(model, "TikiBar", o, radius, 3, 2.6, openings, rgb(150, 105, 60), Enum.Material.Wood, { maxSeg = 8 })
+	local parts = K.arcWall(model, "TikiBar", o, radius, 3.2, 2.6, openings, rgb(150, 105, 60), Enum.Material.Wood, { maxSeg = 8 })
 	for _, p in parts do
-		K.part(model, "BarTop", V(p.Size.X + 0.2, 0.35, 3.4), p.CFrame * CFrame.new(0, 1.65, 0), rgb(215, 170, 110), Enum.Material.WoodPlanks, { canCollide = false })
-		K.part(model, "Thatch", V(p.Size.X + 0.2, 1, 0.5), p.CFrame * CFrame.new(0, 0.9, -1.45), rgb(225, 190, 110), Enum.Material.Grass, { canCollide = false, shadow = false })
+		K.part(model, "BarTop", V(p.Size.X + 0.2, 0.35, 3.4), p.CFrame * CFrame.new(0, 1.75, 0), rgb(215, 170, 110), Enum.Material.WoodPlanks, { canCollide = false })
+		K.part(model, "Thatch", V(p.Size.X + 0.2, 1, 0.5), p.CFrame * CFrame.new(0, 1, -1.45), rgb(225, 190, 110), Enum.Material.Grass, { canCollide = false, shadow = false })
 	end
 	for deg, half in openings do
 		for _, s in { -1, 1 } do
@@ -890,9 +870,9 @@ local function mallLayout(model, o, T)
 		escalator(model, o, G + 45)
 	end
 	-- THE DEFENCE RING: a marble fountain basin around her runway, openings on the axes
-	local basin = K.arcWall(model, "FountainBasin", o, 21, 2.6, 2.5, { [0] = 7, [90] = 7, [180] = 7, [270] = 7 }, rgb(250, 245, 250), Enum.Material.Marble, { maxSeg = 8 })
+	local basin = K.arcWall(model, "FountainBasin", o, 21, 3.2, 2.5, { [0] = 7, [90] = 7, [180] = 7, [270] = 7 }, rgb(250, 245, 250), Enum.Material.Marble, { maxSeg = 8 })
 	for _, p in basin do
-		K.part(model, "BasinTrim", V(p.Size.X, 0.3, 2.8), p.CFrame * CFrame.new(0, 1.45, 0), C.Yellow, Enum.Material.Metal, { canCollide = false })
+		K.part(model, "BasinTrim", V(p.Size.X, 0.3, 2.8), p.CFrame * CFrame.new(0, 1.75, 0), C.Yellow, Enum.Material.Metal, { canCollide = false })
 	end
 	-- display-counter partitions on the diagonals split the floor into four store halls
 	for _, G in GATES do
@@ -1023,6 +1003,260 @@ local function mallDress(model, o, L)
 end
 
 ----------------------------------------------------------------------
+-- HAUNTED PROM pieces
+----------------------------------------------------------------------
+local GRAVE = rgb(118, 112, 132)
+
+-- a bare tree whose branches never block anyone (only the trunk collides)
+local function spookyTree(model, pos, height, seed)
+	local bark = rgb(48, 36, 44)
+	K.part(model, "Trunk", V(height, 1.7, 1.7), CFrame.new(pos + V(0, height / 2, 0)) * K.ROT_UP, bark, Enum.Material.Wood, { shape = K.CYL })
+	for i = 1, 5 do
+		local a = i * 1.37 + seed
+		local from = pos + V(0, height * 0.5 + i * height * 0.09, 0)
+		local to = from + V(math.cos(a) * 4.5, 2.4 + (i % 2), math.sin(a) * 4.5)
+		K.beam(model, "Branch", from, to, 0.62 - i * 0.07, bark, Enum.Material.Wood, { canCollide = false })
+		K.beam(model, "Twig", to, to + V(math.cos(a + 1.1) * 2, 1.6, math.sin(a + 1.1) * 2), 0.25, bark, Enum.Material.Wood, { canCollide = false, shadow = false })
+	end
+end
+
+-- a row of headstones along a line (each one a little crooked)
+local function graveRow(model, a, b, count, faceDeg)
+	for i = 0, count - 1 do
+		local t = (i + 0.5) / count
+		local pos = a:Lerp(b, t)
+		local tilt = (((i * 37) % 9) - 4) * 2
+		local cf = CFrame.new(pos) * CFrame.Angles(0, math.rad(-faceDeg - 90), math.rad(tilt))
+		if i % 3 == 1 then
+			-- a cross instead of a slab
+			K.part(model, "GraveCross", V(0.7, 4.2, 0.7), cf * CFrame.new(0, 2.1, 0), GRAVE, Enum.Material.Slate)
+			K.part(model, "GraveCrossBar", V(2.6, 0.6, 0.6), cf * CFrame.new(0, 3, 0), GRAVE, Enum.Material.Slate, { canCollide = false })
+		else
+			K.part(model, "Grave", V(2.6, 3.2, 0.7), cf * CFrame.new(0, 1.6, 0), GRAVE, Enum.Material.Slate)
+			K.part(model, "GraveTop", V(0.7, 2.6, 2.6), cf * CFrame.new(0, 3.2, 0) * CFrame.Angles(0, math.rad(90), 0), GRAVE, Enum.Material.Slate, { shape = K.CYL, canCollide = false })
+		end
+		K.part(model, "GraveDirt", V(2.6, 0.2, 4), cf * CFrame.new(0, 0.1, -2.4), rgb(55, 42, 40), Enum.Material.Ground, { canCollide = false, shadow = false })
+	end
+end
+
+-- a low stone wall with iron spikes: the pinwheel's fence arms (players hop, enemies follow)
+local function ironFence(model, a, b)
+	local len = (b - a).Magnitude
+	local cf = CFrame.lookAt((a + b) / 2, b)
+	-- 3.2 high: above a normal enemy's root (they can't step over), still a hop for players
+	K.part(model, "FenceBase", V(1.6, 3.2, len + 1.2), cf * CFrame.new(0, 1.6, 0), rgb(70, 62, 78), Enum.Material.Cobblestone)
+	K.part(model, "FenceRail", V(0.3, 0.3, len + 1), cf * CFrame.new(0, 5.4, 0), rgb(25, 22, 30), Enum.Material.Metal, { canCollide = false, shadow = false })
+	local n = math.max(2, math.floor(len / 2.2))
+	for i = 0, n do
+		local z = -len / 2 + i * len / n
+		K.part(model, "FenceSpike", V(0.25, 2.8, 0.25), cf * CFrame.new(0, 4.6, z), rgb(25, 22, 30), Enum.Material.Metal, { canCollide = false, shadow = false })
+	end
+end
+
+-- a mausoleum you can climb (perch): stone block, columns, a peaked facade, glowing windows
+local function crypt(model, o, deg, radius, rampSide)
+	local h = 8
+	local center = P(o, deg, radius)
+	local out = (center - o).Unit
+	local tan = V(-out.Z, 0, out.X)
+	local cf = CFrame.lookAt(center, center + out) -- local +Z faces the middle of the arena
+	local stone = rgb(85, 78, 98)
+	K.part(model, "Crypt", V(12, h, 12), cf * CFrame.new(0, h / 2, 0), stone, Enum.Material.Slate)
+	K.part(model, "CryptRoof", V(13, 0.6, 13), cf * CFrame.new(0, h + 0.3, 0), rgb(60, 55, 72), Enum.Material.Slate)
+	K.part(model, "CryptDoor", V(4, 5.5, 0.3), cf * CFrame.new(0, 2.75, 6.05), rgb(30, 25, 38), Enum.Material.Wood, { canCollide = false })
+	K.part(model, "CryptDoorGlow", V(4.4, 5.9, 0.2), cf * CFrame.new(0, 2.9, 6), C.Purple, NEON, { canCollide = false, shadow = false })
+	for _, x in { -4.6, 4.6 } do
+		K.part(model, "CryptColumn", V(8, 1.2, 1.2), cf * CFrame.new(x, 4, 6.4) * K.ROT_UP, rgb(150, 140, 160), Enum.Material.Marble, { shape = K.CYL, canCollide = false })
+		K.part(model, "CryptWindow", V(0.2, 2.4, 1.2), cf * CFrame.new(x * 1.3, 5, 0), rgb(140, 255, 140), NEON, { canCollide = false, shadow = false })
+	end
+	-- peaked pediment over the door (decor; the flat roof is the perch)
+	for _, s in { -1, 1 } do
+		K.part(model, "Pediment", V(7, 0.6, 1), cf * CFrame.new(s * 3, h + 1.2, 6.3) * CFrame.Angles(0, 0, math.rad(s * -20)), rgb(110, 100, 125), Enum.Material.Slate, { canCollide = false })
+	end
+	for _, side in { { 1, 0 }, { 0, 1 }, { 0, -1 } } do
+		local x, z = side[1] * -rampSide * 6.2, side[2] * 6.2
+		local size = if side[1] ~= 0 then V(0.4, 1.4, 12.4) else V(12.4, 1.4, 0.4)
+		K.part(model, "Railing", size, cf * CFrame.new(x, h + 1.3, z), rgb(30, 26, 36), Enum.Material.Metal)
+	end
+	local lantern = K.part(model, "CryptLantern", V(1, 1.4, 1), cf * CFrame.new(rampSide * 5.6, h + 2.6, 5.6), rgb(150, 255, 150), NEON, { canCollide = false })
+	K.light(lantern, rgb(140, 255, 160), 22, 1.3)
+	local edge = center + tan * (rampSide * 6) + V(0, h + 0.6, 0)
+	K.ramp(model, "CryptStairs", edge, tan * rampSide, 17, 5, rgb(95, 88, 108), Enum.Material.Cobblestone)
+end
+
+-- the pinwheel: arm k sits midway between lane k and lane k+1, spiralling with them
+local SPIRAL = 50 -- degrees a lane turns between r = 74 and r = 30
+local function spiralDeg(r)
+	return SPIRAL * math.clamp((74 - r) / 44, 0, 1)
+end
+
+local function hauntedLayout(model, o, T)
+	-- THE DEFENCE RING: a broken stone balustrade round the dance floor, openings 50 deg
+	-- round from each gate (every lane has to wind there)
+	local openings = {}
+	for _, G in GATES do
+		openings[G + SPIRAL] = 7
+	end
+	local rail = K.arcWall(model, "Balustrade", o, 24, 3.2, 2.4, openings, rgb(150, 140, 165), Enum.Material.Marble, { maxSeg = 8 })
+	for _, p in rail do
+		K.part(model, "BalustradeCap", V(p.Size.X + 0.2, 0.4, 2.9), p.CFrame * CFrame.new(0, 1.8, 0), rgb(185, 175, 200), Enum.Material.Marble, { canCollide = false })
+	end
+	for deg, half in openings do
+		for _, s in { -1, 1 } do
+			local p = P(o, deg + s * (math.deg(math.asin((half + 1.2) / 24)) + 2.5), 24)
+			K.part(model, "GatePost", V(2.8, 5.4, 2.8), CFrame.new(p + V(0, 2.7, 0)), rgb(110, 100, 125), Enum.Material.Slate)
+			local flame = K.ball(model, "Candle", 1.2, p + V(0, 6.1, 0), rgb(170, 120, 255), NEON, { canCollide = false })
+			K.light(flame, C.Purple, 16, 1.1)
+		end
+	end
+	-- the four fence arms + a crypt where each arm meets the outer wall
+	for k, G in GATES do
+		local arm = G + 45
+		local pts = {}
+		for r = 80, 32, -8 do
+			table.insert(pts, P(o, arm + spiralDeg(r), r))
+		end
+		for i = 1, #pts - 1 do
+			ironFence(model, pts[i], pts[i + 1])
+		end
+		crypt(model, o, arm, 87, if k % 2 == 0 then 1 else -1)
+	end
+	-- lanes: in through the gate, then wind clockwise round the graveyard to an opening
+	local pts = { { 0, R - 10 }, { 0, 74 } }
+	for r = 64, 34, -10 do
+		table.insert(pts, { spiralDeg(r), r })
+	end
+	table.insert(pts, { SPIRAL, 27 })
+	table.insert(pts, { SPIRAL, 14 })
+	local lanes = {}
+	for _, G in GATES do
+		local main = G == 90 or G == 270
+		table.insert(lanes, lane(o, G, pts, { minWave = if main then 1 else 3, boss = main }))
+	end
+	-- spawn on the dance floor between the openings
+	local spawnAngles = {}
+	for _, G in GATES do
+		table.insert(spawnAngles, G + SPIRAL + 45)
+	end
+	return { lanes = lanes, spawnAngles = spawnAngles, spawnRadius = 13 }
+end
+
+local function hauntedDress(model, o, L)
+	-- cobbled paths along the lanes (where the dead walk)
+	for _, ln in L.lanes do
+		local pts = { P(o, ln.gate, R - 2) }
+		for _, p in ln.points do
+			table.insert(pts, p)
+		end
+		for i = 1, #pts - 2 do
+			strip(model, "Path", pts[i], pts[i + 1], 7, rgb(78, 70, 76), Enum.Material.Cobblestone, 0.06)
+		end
+	end
+	-- the haunted dance floor (the client makes the tiles flash) + the disco ball
+	local tile = 4
+	for x = -4, 4 do
+		for z = -4, 4 do
+			-- (above the plaza disc, whose top is at 0.13: the tiles used to be buried in it)
+			local p = o + V(x * tile, 0.2, z * tile)
+			if V(x, 0, z).Magnitude * tile < 19 and V(x, 0, z).Magnitude * tile > 7 then
+				local t = K.part(model, "DanceTile", V(tile - 0.15, 0.08, tile - 0.15), CFrame.new(p), if (x + z) % 2 == 0 then C.Purple else C.Pink, NEON, { canCollide = false, shadow = false })
+				t:SetAttribute("Phase", (x * 3 + z * 5) % 7)
+				K.tag(t, "DanceTile")
+			end
+		end
+	end
+	local disco = K.ball(model, "DiscoBall", 5, o + V(0, 24, 0), rgb(220, 220, 255), Enum.Material.Glass, { canCollide = false })
+	disco.Reflectance = 0.6
+	disco:SetAttribute("SpinSpeed", 1)
+	K.tag(disco, "Spin")
+	K.light(disco, C.Purple, 44, 2)
+	K.sparkles(disco, C.Pink, 10, 0.8)
+	K.beam(model, "DiscoChain", o + V(0, 26.5, 0), o + V(0, 40, 0), 0.2, rgb(160, 160, 170), Enum.Material.Metal, { canCollide = false })
+	-- a neon moon gate behind her with "PROM NIGHT" over it
+	local arch = K.model(model, "PromArch")
+	K.arch(arch, CFrame.new(o + V(0, 9.4, -7)), 8.6, 12, C.Purple, rgb(120, 255, 140), 0.8)
+	for _, p in arch:GetChildren() do
+		p.CanCollide = false
+		p.CanQuery = false
+		p.CastShadow = false
+	end
+	local sign = K.part(model, "PromSign", V(11, 2.4, 0.3), CFrame.new(o + V(0, 20.2, -7)), C.Dark, Enum.Material.SmoothPlastic, { canCollide = false })
+	K.textLabel(K.surfaceGui(sign, Enum.NormalId.Back, 30), "PROM NIGHT", UDim2.fromScale(0.94, 0.86), UDim2.fromScale(0.03, 0.07), C.Pink, Enum.Font.Creepster)
+	K.textLabel(K.surfaceGui(sign, Enum.NormalId.Front, 30), "PROM NIGHT", UDim2.fromScale(0.94, 0.86), UDim2.fromScale(0.03, 0.07), C.Pink, Enum.Font.Creepster)
+	-- graveyard rows in every corridor (beside the lanes, never on them)
+	for k, G in GATES do
+		for _, row in { { 20, 82, 66 }, { 32, 60, 46 } } do
+			local d, r1, r2 = row[1], row[2], row[3]
+			graveRow(model, P(o, G + d + spiralDeg(r1), r1), P(o, G + d + spiralDeg(r2), r2), 4, G + 180)
+		end
+		spookyTree(model, P(o, G - 22 + spiralDeg(70), 70), 12, k)
+		spookyTree(model, P(o, G + 28 + spiralDeg(46), 44), 10, k + 2)
+		pumpkin(model, P(o, G - 12, 82))
+		pumpkin(model, P(o, G + 12, 82))
+		coffin(model, P(o, G + 30 + spiralDeg(38), 37), math.rad(G + 30))
+		-- ground fog drifting through each corridor
+		local fogPart = K.part(model, "Fog", V(1, 1, 1), CFrame.new(P(o, G + 22 + spiralDeg(56), 56, 0.5)), C.White, nil, { transparency = 1, canCollide = false })
+		local fog = Instance.new("ParticleEmitter")
+		fog.Texture = "rbxasset://textures/particles/smoke_main.dds"
+		fog.Color = ColorSequence.new(rgb(190, 170, 230))
+		fog.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.4, 0.78), NumberSequenceKeypoint.new(1, 1) })
+		fog.Size = NumberSequence.new(9, 16)
+		fog.Speed = NumberRange.new(1, 2)
+		fog.SpreadAngle = Vector2.new(180, 10)
+		fog.Lifetime = NumberRange.new(6, 9)
+		fog.Rate = 3
+		fog.Parent = fogPart
+	end
+	-- iron spikes along the top of the outer wall
+	for i = 0, 47 do
+		local deg = i * 7.5
+		local near = false
+		for _, G in GATES do
+			if math.abs(((deg - G + 180) % 360) - 180) < 12 then
+				near = true
+			end
+		end
+		if not near then
+			K.part(model, "WallSpike", V(0.35, 3, 0.35), CFrame.new(P(o, deg, R, 11.5)), rgb(25, 22, 30), Enum.Material.Metal, { canCollide = false, shadow = false })
+		end
+	end
+	-- outside: dark lawn, a haunted manor with a clock tower, a chapel spire, bare trees
+	outerGround(model, o, 255, rgb(35, 42, 40), Enum.Material.Grass, -0.3)
+	local manor = P(o, 270, 165)
+	local mcf = CFrame.lookAt(manor, V(o.X, manor.Y, o.Z))
+	K.part(model, "Manor", V(110, 46, 30), mcf * CFrame.new(0, 23, 0), rgb(40, 34, 52), Enum.Material.Slate, { canCollide = false, shadow = false })
+	K.part(model, "ManorRoof", V(114, 14, 32), mcf * CFrame.new(0, 50, 0), rgb(30, 26, 40), Enum.Material.Slate, { canCollide = false, shadow = false, class = "WedgePart" })
+	for row = 0, 2 do
+		for col = -4, 4 do
+			if (row + col) % 3 ~= 0 then
+				K.part(model, "ManorWindow", V(5, 7, 0.4), mcf * CFrame.new(col * 11.5, 10 + row * 13, -15.1), if (row * 5 + col) % 4 == 0 then rgb(140, 255, 150) else rgb(255, 215, 120), NEON, { canCollide = false, shadow = false })
+			end
+		end
+	end
+	K.part(model, "ClockTower", V(18, 80, 18), mcf * CFrame.new(0, 40, 6), rgb(45, 38, 58), Enum.Material.Slate, { canCollide = false, shadow = false })
+	local clock = K.part(model, "ClockFace", V(0.5, 12, 12), mcf * CFrame.new(0, 66, -3.2) * K.ROT_FWD, rgb(255, 240, 190), NEON, { shape = K.CYL, canCollide = false, shadow = false })
+	K.light(clock, rgb(255, 230, 170), 60, 1)
+	for i, w in { 15, 10, 5 } do
+		K.part(model, "TowerSpire", V(w, 8, w), mcf * CFrame.new(0, 80 + i * 8 - 4, 6), rgb(30, 26, 40), Enum.Material.Slate, { canCollide = false, shadow = false })
+	end
+	local chapel = P(o, 25, 175)
+	K.part(model, "Chapel", V(24, 30, 36), CFrame.lookAt(chapel, V(o.X, 0, o.Z)) * CFrame.new(0, 15, 0), rgb(50, 44, 62), Enum.Material.Slate, { canCollide = false, shadow = false })
+	K.part(model, "ChapelSpire", V(8, 60, 8), CFrame.new(chapel + V(0, 30, 0)), rgb(40, 35, 52), Enum.Material.Slate, { canCollide = false, shadow = false })
+	for i = 0, 13 do
+		local deg = i * 25.7 + 8
+		if math.abs(((deg - 270 + 180) % 360) - 180) > 30 then
+			spookyTree(model, P(o, deg, 118 + (i % 3) * 16, -0.3), 18 + (i % 4) * 3, i)
+		end
+	end
+	for _, d in model:GetDescendants() do
+		if d:IsA("BasePart") and (d.Name == "Branch" or d.Name == "Twig" or d.Name == "Trunk") and (d.CFrame.Position - o).Magnitude > R + 5 then
+			d.CanCollide = false
+			d.CastShadow = false
+		end
+	end
+end
+
+----------------------------------------------------------------------
 -- themes
 ----------------------------------------------------------------------
 local THEMES = {}
@@ -1064,55 +1298,15 @@ THEMES.GlamMall = {
 }
 
 THEMES.HauntedProm = {
-	floor = rgb(50, 62, 50), floorMat = Enum.Material.Grass,
-	plaza = rgb(30, 25, 40), plazaMat = Enum.Material.SmoothPlastic,
+	floor = rgb(46, 58, 50), floorMat = Enum.Material.Grass,
+	plaza = rgb(28, 24, 38), plazaMat = Enum.Material.Slate, plazaRadius = 22,
 	stage = rgb(80, 60, 110), rim = C.Purple,
-	wall = rgb(30, 25, 40), trim = C.Purple, wallMat = Enum.Material.Slate, wallHeight = 10,
-	path = rgb(75, 65, 70), pathMat = Enum.Material.Cobblestone,
-	gate = rgb(25, 20, 30), gateGlow = C.Purple,
-	dress = function(model, o)
-		-- the haunted dance floor around the Baddie (the client makes the tiles flash)
-		local tile = 4
-		for x = -3, 3 do
-			for z = -3, 3 do
-				local p = o + V(x * tile, 0.06, z * tile)
-				if (Vector3.new(x, 0, z)).Magnitude * tile < 16 then
-					local t = K.part(model, "DanceTile", V(tile - 0.15, 0.08, tile - 0.15), CFrame.new(p), if (x + z) % 2 == 0 then C.Purple else C.Pink, NEON, { canCollide = false })
-					t:SetAttribute("Phase", (x * 3 + z * 5) % 7)
-					K.tag(t, "DanceTile")
-				end
-			end
-		end
-		local disco = K.ball(model, "DiscoBall", 5, o + V(0, 26, 0), rgb(220, 220, 255), Enum.Material.Glass, { canCollide = false })
-		disco.Reflectance = 0.6
-		disco:SetAttribute("SpinSpeed", 1)
-		K.tag(disco, "Spin")
-		K.light(disco, C.Purple, 40, 2)
-		K.sparkles(disco, C.Pink, 12, 0.8)
-		for d, a in DIAGONALS do
-			for i = 0, 3 do
-				gravestone(model, at(o, a + (i - 1.5) * 0.12, 46 + (i % 2) * 5), a + math.pi / 2)
-			end
-			deadTree(model, at(o, a + 0.3, 68))
-			deadTree(model, at(o, a - 0.32, 78))
-			coffin(model, at(o, a, 62), a)
-			pumpkin(model, at(o, a + 0.15, 36))
-			pumpkin(model, at(o, a - 0.15, 37))
-			K.lamp(model, at(o, a, 86), if d % 2 == 0 then C.Purple else rgb(120, 255, 120), 11)
-			-- ground fog
-			local fogPart = K.part(model, "Fog", V(1, 1, 1), CFrame.new(at(o, a, 58, 0.5)), C.White, nil, { transparency = 1, canCollide = false })
-			local fog = Instance.new("ParticleEmitter")
-			fog.Texture = "rbxasset://textures/particles/smoke_main.dds"
-			fog.Color = ColorSequence.new(rgb(190, 170, 230))
-			fog.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.4, 0.75), NumberSequenceKeypoint.new(1, 1) })
-			fog.Size = NumberSequence.new(8, 14)
-			fog.Speed = NumberRange.new(1, 2)
-			fog.SpreadAngle = Vector2.new(180, 10)
-			fog.Lifetime = NumberRange.new(5, 8)
-			fog.Rate = 3
-			fog.Parent = fogPart
-		end
-	end,
+	wall = rgb(42, 36, 54), trim = C.Purple, wallMat = Enum.Material.Cobblestone, wallHeight = 10,
+	tunnel = rgb(30, 26, 40), tunnelMat = Enum.Material.Slate,
+	path = rgb(78, 70, 76), pathMat = Enum.Material.Cobblestone,
+	gate = rgb(30, 26, 38), gateMat = Enum.Material.Slate, gateGlow = rgb(140, 255, 150),
+	layout = hauntedLayout,
+	dress = hauntedDress,
 }
 
 THEMES.LavaRave = {
