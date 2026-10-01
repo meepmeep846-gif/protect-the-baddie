@@ -757,6 +757,152 @@ list.match = function(ctx)
 	end)
 end
 
+-- every menu + tab, with the main interactions, and screenshots
+list.menus = function(ctx)
+	local Sim, Client = ctx.Sim, ctx.Client
+	local server = enterLobby(ctx)
+	local root = ui(Client).Root
+	local hud = root.LobbyHUD
+	local function tab(panelName, id)
+		local t = Client.find(root[panelName], function(d)
+			return d.Name == "Tab_" .. id
+		end)
+		expect(ctx, t ~= nil, panelName .. " has tab " .. id)
+		if t then
+			Client.click(t)
+			Sim.advance(0.8)
+		end
+	end
+	step(ctx, "shop: weapons, select, buy, upgrade", function()
+		Client.click(hud.Stations.Shop)
+		Sim.advance(1)
+		expect(ctx, root.ShopPanel.Visible, "shop opens")
+		shot(ctx, "shop_weapons")
+		local grid = Client.find(root.ShopPanel, function(d)
+			return d.Name == "Grid"
+		end)
+		Client.click(grid.RapidBlaster)
+		Sim.advance(0.5)
+		shot(ctx, "shop_detail_locked")
+		local coins0 = server.data.coins
+		clickText(ctx, "BUY  750", root.ShopPanel)
+		Sim.advance(1)
+		expect(ctx, server.data.weapons.RapidBlaster == true, "bought RapidBlaster")
+		expect(ctx, server.data.coins == coins0 - 750, "paid 750")
+		local upgrade = Client.buttonWithText(root.ShopPanel, "UPGRADE  150")
+		Client.click(grid.Blaster)
+		Sim.advance(0.5)
+		shot(ctx, "shop_detail_owned")
+		local _ = upgrade
+		Client.click(grid.PrismSniper)
+		Sim.advance(0.5)
+		local before = #Sim.errors()
+		local b = Client.find(root.ShopPanel, function(d)
+			return d:IsA("TextButton") and d:GetAttribute("Disabled") == true
+		end)
+		expect(ctx, b ~= nil, "unaffordable weapon has a disabled button")
+		if b then
+			Client.click(b)
+			Sim.advance(0.5)
+		end
+		expect(ctx, #Sim.errors() == before, "clicking a disabled buy is safe")
+		local toast = Client.find(root, function(d)
+			return d:IsA("TextLabel") and string.find(d.Text, "Need", 1, true) == 1
+		end)
+		expect(ctx, toast ~= nil, "disabled buy explains why (toast)")
+		Client.click(grid.BonkBat)
+		Sim.advance(0.5)
+		shot(ctx, "shop_detail_evolve")
+	end)
+	step(ctx, "shop: upgrades + boosts tabs", function()
+		tab("ShopPanel", "Upgrades")
+		shot(ctx, "shop_upgrades")
+		local coins0 = server.data.coins
+		local btn = Client.find(root.ShopPanel.Pop.Panel.Content.Upgrades, function(d)
+			return d:IsA("TextButton") and d:GetAttribute("Disabled") ~= true
+		end)
+		Client.click(btn)
+		Sim.advance(1)
+		expect(ctx, server.data.coins < coins0, "upgrade bought")
+		tab("ShopPanel", "Boosts")
+		shot(ctx, "shop_boosts")
+		Client.gamepadButton(Sim.EnumProxy.KeyCode.ButtonL1)
+		Sim.advance(0.5)
+		Client.click(root.Backdrop)
+		Sim.advance(0.5)
+	end)
+	step(ctx, "powers: select, unlock, equip, upgrade, locked", function()
+		Client.click(hud.Stations.Powers)
+		Sim.advance(1)
+		local p = root.AbilitiesPanel
+		expect(ctx, p.Visible, "power studio opens")
+		shot(ctx, "powers")
+		local grid = Client.find(p, function(d)
+			return d.Name == "Grid"
+		end)
+		local function action()
+			return Client.find(p, function(d)
+				return d.Name == "Action" and d:IsA("TextButton")
+			end)
+		end
+		-- unlock Slay Dash (level 3, 1,200 coins)
+		Client.click(grid.Dash)
+		Sim.advance(0.5)
+		local coins0 = server.data.coins
+		expect(ctx, action() and action():GetAttribute("Disabled") ~= true, "dash can be unlocked")
+		Client.click(action())
+		Sim.advance(1)
+		expect(ctx, server.data.abilities.Dash == 1, "dash unlocked")
+		expect(ctx, server.data.coins == coins0 - Sim.envRequire(Client.services.ReplicatedStorage.Shared.Config).Abilities.Dash.Price, "paid for dash")
+		-- equip it on slot 2 (E); the old slot-2 power is swapped out
+		local equip2 = Client.find(p, function(d)
+			return d.Name == "EquipSlot2"
+		end)
+		Client.click(equip2)
+		Sim.advance(1)
+		expect(ctx, server.data.loadout[2] == "Dash", "dash equipped on slot 2")
+		expect(ctx, grid.Dash.SlotKey.Visible, "equipped tile shows its key")
+		expect(ctx, not grid.Shockwave.SlotKey.Visible, "unequipped tile hides its key")
+		shot(ctx, "powers_equipped")
+		-- clicking the same slot again explains instead of doing nothing silently
+		Client.click(equip2)
+		Sim.advance(0.5)
+		-- a power above your level: disabled with a reason
+		Client.click(grid.Decoy)
+		Sim.advance(0.5)
+		expect(ctx, action():GetAttribute("Disabled") == true, "level-locked power is disabled")
+		local before = #Sim.errors()
+		Client.click(action())
+		Sim.advance(0.5)
+		expect(ctx, #Sim.errors() == before, "clicking a locked power is safe")
+		local toast = Client.find(root, function(d)
+			return d:IsA("TextLabel") and string.find(d.Text, "Unlocks at level", 1, true) == 1
+		end)
+		expect(ctx, toast ~= nil, "locked power explains why (toast)")
+		shot(ctx, "powers_locked")
+		-- upgrade Heal from the loadout strip
+		Client.click(Client.find(p, function(d)
+			return d.Name == "Slot1"
+		end))
+		Sim.advance(0.5)
+		local lv0 = server.data.abilities.Heal
+		Client.click(action())
+		Sim.advance(1)
+		expect(ctx, server.data.abilities.Heal == lv0 + 1, "heal upgraded")
+		-- controller glyph fallback / touch numbers don't break anything
+		Client.setInput("Gamepad")
+		Sim.advance(0.3)
+		Client.setInput("Touch")
+		Sim.advance(0.3)
+		shot(ctx, "powers_touch")
+		Client.setInput("Mouse")
+		Sim.advance(0.3)
+		Client.click(root.Backdrop)
+		Sim.advance(0.5)
+		expect(ctx, not p.Visible, "power studio closes")
+	end)
+end
+
 function Scenarios.run(name, ctx)
 	local fn = list[name]
 	assert(fn, "unknown scenario " .. tostring(name))

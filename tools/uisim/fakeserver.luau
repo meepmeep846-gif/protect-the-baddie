@@ -172,20 +172,56 @@ function Server.install(Client, opts)
 		Server.sync()
 	end
 	S.BuyUpgrade = function(id)
-		d.upgrades[id] = (d.upgrades[id] or 0) + 1
-		Server.sync()
+		local def = Config.Upgrades[id]
+		local lv = d.upgrades[id] or 0
+		local cost = Util.upgradeCost(def, lv)
+		if lv < def.MaxLevel and d.coins >= cost then
+			d.coins -= cost
+			d.upgrades[id] = lv + 1
+			Server.sync()
+		end
 	end
 	S.BuyAbility = function(id)
+		local def = Config.Abilities[id]
+		if not def or (d.abilities[id] or 0) > 0 then
+			return
+		end
+		if d.level < def.Level and d.rebirths == 0 then
+			toast(`Reach level {def.Level} to unlock {def.Name}!`, "Red")
+			return
+		end
+		if d.coins < def.Price then
+			toast("Not enough coins!", "Red")
+			return
+		end
+		d.coins -= def.Price
 		d.abilities[id] = 1
 		Client.fire("FX", "AbilityUnlocked", id, false)
 		Server.sync()
 	end
 	S.UpgradeAbility = function(id)
-		d.abilities[id] = (d.abilities[id] or 1) + 1
+		local lv = d.abilities[id] or 0
+		if lv <= 0 or lv >= Config.AbilityMaxLevel then
+			return
+		end
+		local cost = Util.abilityUpgradeCost(id, lv)
+		if d.coins < cost then
+			return
+		end
+		d.coins -= cost
+		d.abilities[id] = lv + 1
 		Client.fire("FX", "AbilityUpgraded", id, d.abilities[id])
 		Server.sync()
 	end
 	S.SetLoadout = function(slot, id)
+		if (d.abilities[id] or 0) <= 0 then
+			return
+		end
+		for i = 1, 3 do
+			if d.loadout[i] == id then
+				d.loadout[i] = d.loadout[slot]
+			end
+		end
 		d.loadout[slot] = id
 		Server.sync()
 	end

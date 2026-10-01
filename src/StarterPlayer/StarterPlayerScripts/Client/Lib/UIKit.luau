@@ -684,9 +684,36 @@ function Button:_hover(on)
 end
 
 function Button:SetText(text)
-	if self.Label then
+	if self.busy then
+		-- shown again when the busy state ends
+		self.idleText = text
+	elseif self.Label then
 		self.Label.Text = text
 	end
+	return self
+end
+
+-- swap the icon (nil hides it); text re-flows around it
+function Button:SetIcon(kind, color)
+	if self.iconKind == kind and self.iconColor == color then
+		return self
+	end
+	self.iconKind = kind
+	self.iconColor = color
+	if self.Icon then
+		self.Icon:Destroy()
+		self.Icon = nil
+	end
+	if kind then
+		local icon = UIKit.icon(self.Face, kind, UDim2.new(0.62, 0, 0.62, 0), UDim2.fromScale(0.5, 0.5), {
+			anchor = Vector2.new(0.5, 0.5),
+			z = self.contentZ,
+			color = color,
+		})
+		icon.Name = "Icon"
+		self.Icon = icon
+	end
+	self._layout()
 	return self
 end
 
@@ -837,46 +864,58 @@ function UIKit.Button(parent, text, props)
 	}, Button)
 
 	local contentZ = z + 3
-	local hasText = text ~= nil and text ~= ""
+	b.contentZ = contentZ
+	b.iconKind = props.icon
+	b.iconColor = props.iconColor
 	if props.icon then
-		local iconSize = if hasText then UDim2.new(0.62, 0, 0.62, 0) else UDim2.new(0.66, 0, 0.66, 0)
-		local icon = UIKit.icon(face, props.icon, iconSize, if hasText then UDim2.new(0, 10, 0.5, 0) else UDim2.fromScale(0.5, 0.5), {
-			anchor = if hasText then Vector2.new(0, 0.5) else Vector2.new(0.5, 0.5),
+		local icon = UIKit.icon(face, props.icon, UDim2.new(0.62, 0, 0.62, 0), UDim2.fromScale(0.5, 0.5), {
+			anchor = Vector2.new(0.5, 0.5),
 			z = contentZ,
 			color = props.iconColor,
 		})
 		icon.Name = "Icon"
 		b.Icon = icon
 	end
-	if hasText or not props.icon then
-		local label = UIKit.label(face, text or "", {
-			name = "Label",
-			font = props.font or Theme.Font.Display,
-			size = if props.icon and hasText then UDim2.new(1, -(16 + 10), 0.62, 0) else UDim2.new(1, -16, 0.62, 0),
-			pos = if props.icon and hasText then UDim2.new(0, 16, 0.5, 0) else UDim2.new(0.5, 0, 0.5, 0),
-			anchor = if props.icon and hasText then Vector2.new(0, 0.5) else Vector2.new(0.5, 0.5),
-			color = b.textColor,
-			max = props.max or (if h > 0 then math.floor(h * 0.46) else Theme.Type.Label),
-			z = contentZ + 1,
-			stroke = 2.5,
-			strokeColor = Theme.inkFor(color),
-			rich = props.rich,
-		})
-		if props.icon and hasText then
-			-- text sits to the right of the icon: icon width ~= face height * 0.62
-			local function fit()
-				local fh = face.AbsoluteSize.Y
-				local s = UIKit.scale()
-				local iconW = fh / s * 0.62 + 14
-				label.Position = UDim2.new(0, iconW, 0.5, 0)
-				label.Size = UDim2.new(1, -(iconW + 10), 0.62, 0)
-			end
-			face:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
-			fit()
+	local label = UIKit.label(face, text or "", {
+		name = "Label",
+		font = props.font or Theme.Font.Display,
+		size = UDim2.new(1, -16, 0.62, 0),
+		pos = UDim2.new(0.5, 0, 0.5, 0),
+		anchor = Vector2.new(0.5, 0.5),
+		color = b.textColor,
+		max = props.max or (if h > 0 then math.floor(h * 0.46) else Theme.Type.Label),
+		z = contentZ + 2,
+		stroke = 2.5,
+		strokeColor = Theme.inkFor(color),
+		rich = props.rich,
+	})
+	b.Label = label
+	b.labelStroke = label:FindFirstChildOfClass("UIStroke")
+	-- icon only: centred and a bit bigger; icon + text: icon left, text fills the rest
+	function b._layout()
+		local hasText = label.Text ~= ""
+		label.Visible = hasText
+		if not b.Icon then
+			return
 		end
-		b.Label = label
-		b.labelStroke = label:FindFirstChildOfClass("UIStroke")
+		if hasText then
+			local fh = face.AbsoluteSize.Y / UIKit.scale()
+			local iconW = (if fh > 0 then fh else (if h > 0 then h - depth else 48)) * 0.62
+			b.Icon.Size = UDim2.new(0.62, 0, 0.62, 0)
+			b.Icon.AnchorPoint = Vector2.new(0, 0.5)
+			b.Icon.Position = UDim2.new(0, 10, 0.5, 0)
+			label.AnchorPoint = Vector2.new(0, 0.5)
+			label.Position = UDim2.new(0, iconW + 16, 0.5, 0)
+			label.Size = UDim2.new(1, -(iconW + 28), 0.62, 0)
+		else
+			b.Icon.Size = UDim2.new(0.66, 0, 0.66, 0)
+			b.Icon.AnchorPoint = Vector2.new(0.5, 0.5)
+			b.Icon.Position = UDim2.fromScale(0.5, 0.5)
+		end
 	end
+	face:GetPropertyChangedSignal("AbsoluteSize"):Connect(b._layout)
+	label:GetPropertyChangedSignal("Text"):Connect(b._layout)
+	b._layout()
 	-- dim overlay for the disabled state (between icon and label)
 	b.dim = create("Frame", {
 		Name = "Dim",
@@ -885,7 +924,7 @@ function UIKit.Button(parent, text, props)
 		BorderSizePixel = 0,
 		Size = UDim2.fromScale(1, 1),
 		Visible = false,
-		ZIndex = contentZ,
+		ZIndex = contentZ + 1,
 		Parent = face,
 	})
 	UIKit.corner(b.dim, radius)
@@ -1217,6 +1256,82 @@ function UIKit.chip(parent, icon, text, props)
 		fit()
 	end
 	return chip, label
+end
+
+-- small key badge: the keyboard key ("Q"), the gamepad glyph, or `touchText` on touch (hidden if
+-- none); follows the current input mode by itself. Returns cap, setKeys({ key, pad, touchText }).
+-- props: key (KeyCode), pad (KeyCode), touchText, size, pos, anchor, z, name, bg, strokeColor, color, max
+function UIKit.keyCap(parent, props)
+	props = table.clone(props)
+	local z = props.z or 5
+	local cap = create("Frame", {
+		Name = props.name or "Key",
+		AnchorPoint = props.anchor or Vector2.new(0.5, 0.5),
+		Position = props.pos or UDim2.new(),
+		Size = props.size or UDim2.fromOffset(30, 26),
+		BackgroundColor3 = props.bg or Theme.Ink,
+		ZIndex = z,
+		Parent = parent,
+	})
+	UIKit.corner(cap, Theme.Radius.S)
+	UIKit.stroke(cap, 2, props.strokeColor or Theme.Text, true)
+	local label = UIKit.label(cap, "", {
+		name = "Label",
+		font = Theme.Font.Display,
+		size = UDim2.fromScale(0.8, 0.8),
+		pos = UDim2.fromScale(0.5, 0.5),
+		anchor = Vector2.new(0.5, 0.5),
+		max = props.max or 18,
+		z = z + 1,
+		stroke = 0,
+		color = props.color,
+	})
+	local glyph = create("ImageLabel", {
+		Name = "Glyph",
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(0.86, 0.9),
+		Position = UDim2.fromScale(0.5, 0.5),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		ZIndex = z + 1,
+		Visible = false,
+		Parent = cap,
+	})
+	local function refresh()
+		local image = ""
+		if inputMode == "Gamepad" and props.pad then
+			local ok, img = pcall(UserInputService.GetImageForKeyCode, UserInputService, props.pad)
+			image = if ok and typeof(img) == "string" then img else ""
+		end
+		glyph.Image = image
+		glyph.Visible = image ~= ""
+		if image ~= "" then
+			label.Text = ""
+			cap.Visible = true
+		elseif inputMode == "Touch" then
+			label.Text = props.touchText or ""
+			cap.Visible = props.touchText ~= nil
+		elseif inputMode == "Gamepad" and props.pad then
+			-- no glyph image available: fall back to the button's name ("X")
+			label.Text = string.gsub(props.pad.Name, "^Button", "")
+			cap.Visible = true
+		else
+			label.Text = if props.key then props.key.Name else (props.touchText or "")
+			cap.Visible = label.Text ~= ""
+		end
+	end
+	local conn = UIKit.InputModeChanged:Connect(function()
+		if cap.Parent then
+			refresh()
+		end
+	end)
+	cap.Destroying:Connect(function()
+		conn:Disconnect()
+	end)
+	refresh()
+	return cap, function(keys)
+		props.key, props.pad, props.touchText = keys.key, keys.pad, keys.touchText
+		refresh()
+	end
 end
 
 ----------------------------------------------------------------------
@@ -2199,16 +2314,40 @@ end
 -- toasts
 ----------------------------------------------------------------------
 local toastHolder
+local toastList
 local toastBottom = 140
+local toastTop = false
 local ICON_FOR_COLOR = { Yellow = "coin", Green = "check", Red = "x", Pink = "heart", Cyan = "sparkle", Purple = "sparkle", Orange = "bolt", Gold = "coin" }
 local recentToasts = {} -- [text] = { holder, count, label, at }
 
--- toasts sit above the main bottom control (PLAY in the lobby, abilities in a match)
+-- Toasts sit above the main bottom control (PLAY in the lobby, abilities in a match), but move to
+-- the top edge while a panel is open so they never cover the panel's own action buttons.
+-- Newest toast is always nearest the screen edge it is anchored to.
+local function placeToasts()
+	if not toastHolder then
+		return
+	end
+	toastTop = UIKit.anyOpen()
+	if toastTop then
+		toastHolder.AnchorPoint = Vector2.new(0.5, 0)
+		toastHolder.Position = UDim2.new(0.5, 0, 0, 8)
+		toastList.VerticalAlignment = Enum.VerticalAlignment.Top
+	else
+		toastHolder.AnchorPoint = Vector2.new(0.5, 1)
+		toastHolder.Position = UDim2.new(0.5, 0, 1, -toastBottom)
+		toastList.VerticalAlignment = Enum.VerticalAlignment.Bottom
+	end
+	for _, c in toastHolder:GetChildren() do
+		local at = c:GetAttribute("At")
+		if at then
+			c.LayoutOrder = if toastTop then -at else at
+		end
+	end
+end
+
 function UIKit.setToastOffset(px)
 	toastBottom = px
-	if toastHolder then
-		toastHolder.Position = UDim2.new(0.5, 0, 1, -px)
-	end
+	placeToasts()
 end
 
 function UIKit.toast(msg, colorName, icon)
@@ -2224,7 +2363,11 @@ function UIKit.toast(msg, colorName, icon)
 			ZIndex = Theme.Layer.Toast,
 			Parent = r,
 		})
-		UIKit.list(toastHolder, { gap = 6, alignX = "Center", alignY = "Bottom" })
+		toastList = UIKit.list(toastHolder, { gap = 6, alignX = "Center", alignY = "Bottom" })
+		UIKit.PanelChanged:Connect(function()
+			task.defer(placeToasts)
+		end)
+		placeToasts()
 	end
 	local now = os.clock()
 	-- the same message again within a moment: bump a counter instead of stacking duplicates
@@ -2239,19 +2382,21 @@ function UIKit.toast(msg, colorName, icon)
 		return
 	end
 	local color = Theme.color(colorName or "Cyan")
+	local stamp = math.floor(now * 100)
 	local holder = create("Frame", {
 		Name = "Toast",
 		BackgroundTransparency = 1,
 		Size = UDim2.fromOffset(600, 48),
-		LayoutOrder = math.floor(now * 100),
+		LayoutOrder = if toastTop then -stamp else stamp,
 		ZIndex = Theme.Layer.Toast,
 		Parent = toastHolder,
 	})
+	holder:SetAttribute("At", stamp)
 	local pill = create("Frame", {
 		BackgroundColor3 = Theme.Ink,
 		BackgroundTransparency = 0.06,
 		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(0.5, 0, 1.6, 0),
+		Position = UDim2.new(0.5, 0, if toastTop then -0.6 else 1.6, 0),
 		Size = UDim2.fromScale(1, 1),
 		ZIndex = Theme.Layer.Toast,
 		Parent = holder,
@@ -2320,7 +2465,6 @@ function UIKit.toast(msg, colorName, icon)
 		task.wait(0.24)
 		holder:Destroy()
 	end)
-	-- keep at most 4 on screen (drop the oldest)
 	local live = {}
 	for _, c in toastHolder:GetChildren() do
 		if c:IsA("Frame") then
@@ -2328,9 +2472,11 @@ function UIKit.toast(msg, colorName, icon)
 		end
 	end
 	table.sort(live, function(a, b)
-		return a.LayoutOrder < b.LayoutOrder
+		return (a:GetAttribute("At") or 0) < (b:GetAttribute("At") or 0)
 	end)
-	while #live > 4 do
+	-- at most 4, dropping the oldest; over an open panel only the newest (a stack would cover the
+	-- panel's title and currency)
+	while #live > (if toastTop then 1 else 4) do
 		local oldest = table.remove(live, 1)
 		if oldest then
 			oldest:Destroy()
