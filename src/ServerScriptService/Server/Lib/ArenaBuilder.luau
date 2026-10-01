@@ -541,6 +541,21 @@ local function neonParkDress(model, o, L)
 	end
 	ferrisWheel(model, P(o, 225, 150), (P(o, 225, 1) - o).Unit)
 	skyline(model, o, 7)
+	-- rooftop billboards: it's her city
+	for i, b in { { 20, "SLAY" }, { 110, "BADDIE" }, { 300, "PROTECT HER" } } do
+		local pos = P(o, b[1], 175, 62 + i * 6)
+		local cf = CFrame.lookAt(pos, V(o.X, pos.Y, o.Z))
+		local board = K.part(model, "Billboard", V(30, 10, 1), cf, C.Dark, Enum.Material.SmoothPlastic, { canCollide = false, shadow = false })
+		K.part(model, "BillboardGlow", V(31.5, 11.5, 0.4), cf * CFrame.new(0, 0, 0.6), if i == 2 then C.Pink else C.Cyan, NEON, { canCollide = false, shadow = false })
+		K.textLabel(K.surfaceGui(board, Enum.NormalId.Front, 8), b[2], UDim2.fromScale(0.92, 0.8), UDim2.fromScale(0.04, 0.1), if i == 2 then C.Pink else C.Yellow, Enum.Font.LuckiestGuy)
+		for _, x in { -10, 10 } do
+			K.part(model, "BillboardLeg", V(0.8, 6, 0.8), cf * CFrame.new(x, -8, 0.8), rgb(60, 45, 80), Enum.Material.Metal, { canCollide = false, shadow = false })
+		end
+		-- the building it stands on
+		local roof = pos.Y - 11
+		K.part(model, "BillboardTower", V(28, roof - o.Y, 24), cf * CFrame.new(0, -5 - 11 - (roof - o.Y) / 2 + 5, 6), rgb(50, 38, 78), Enum.Material.Concrete, { canCollide = false, shadow = false })
+		K.part(model, "TowerLights", V(22, 0.8, 0.3), cf * CFrame.new(0, -26, -6.1), if i == 2 then C.Cyan else C.Pink, NEON, { canCollide = false, shadow = false })
+	end
 end
 
 ----------------------------------------------------------------------
@@ -1134,6 +1149,7 @@ local function crypt(model, o, deg, radius, rampSide)
 	end
 	local lantern = K.part(model, "CryptLantern", V(1, 1.4, 1), cf * CFrame.new(rampSide * 5.6, h + 2.6, 5.6), rgb(150, 255, 150), NEON, { canCollide = false })
 	K.light(lantern, rgb(140, 255, 160), 22, 1.3)
+	K.tag(lantern, "Flicker")
 	local edge = center + tan * (rampSide * 6) + V(0, h + 0.6, 0)
 	K.ramp(model, "CryptStairs", edge, tan * rampSide, 17, 5, rgb(95, 88, 108), Enum.Material.Cobblestone)
 end
@@ -1161,6 +1177,7 @@ local function hauntedLayout(model, o, T)
 			K.part(model, "GatePost", V(2.8, 5.4, 2.8), CFrame.new(p + V(0, 2.7, 0)), rgb(110, 100, 125), Enum.Material.Slate)
 			local flame = K.ball(model, "Candle", 1.2, p + V(0, 6.1, 0), rgb(170, 120, 255), NEON, { canCollide = false })
 			K.light(flame, C.Purple, 16, 1.1)
+			K.tag(flame, "Flicker")
 		end
 	end
 	-- the four fence arms + a crypt where each arm meets the outer wall

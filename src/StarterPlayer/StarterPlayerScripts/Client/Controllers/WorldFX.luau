@@ -1,5 +1,5 @@
 -- WorldFX: everything that makes the world feel alive, on the client only.
---   * tagged motion: Spin, SpinModel, Orbit, Bob, SpinRing, Pulse, Mover, DanceTile
+--   * tagged motion: Spin, SpinModel, Orbit, Bob, SpinRing, Pulse, Mover, DanceTile, Flicker
 --   * Sky Runway bounce pads, map-portal locks, the pet zombie, frozen enemies (ice shells)
 --   * per-map lighting (each arena theme has its own sky), lobby fireworks
 local Players = game:GetService("Players")
@@ -105,6 +105,16 @@ local function stepMotion(dt)
 			local step = math.floor(t * 2.2) + (inst:GetAttribute("Phase") or 0)
 			local palette = { C.Purple, C.Pink, C.Cyan, Color3.fromRGB(120, 255, 120), C.Yellow, C.Orange, C.Purple }
 			inst.Color = palette[step % #palette + 1]
+		elseif kind == "Flicker" then
+			-- a sputtering flame / failing bulb: mostly on, now and then a quick dip
+			local n = math.sin(t * 13 + e.phase) * math.sin(t * 7.3 + e.phase * 2) * math.sin(t * 2.1 + e.phase)
+			local dim = if n > 0.35 then 0.35 else 1
+			inst.Transparency = if dim < 1 then 0.45 else 0
+			local light = inst:FindFirstChildWhichIsA("Light")
+			if light then
+				e.lightBase = e.lightBase or light.Brightness
+				light.Brightness = e.lightBase * dim
+			end
 		end
 	end
 end
@@ -442,7 +452,7 @@ function WorldFX.init()
 	folder.Name = "WorldFX"
 	folder.Parent = workspace
 
-	for _, kind in { "Spin", "SpinModel", "Orbit", "Bob", "SpinRing", "Pulse", "Mover", "DanceTile" } do
+	for _, kind in { "Spin", "SpinModel", "Orbit", "Bob", "SpinRing", "Pulse", "Mover", "DanceTile", "Flicker" } do
 		for _, inst in CollectionService:GetTagged(kind) do
 			register(kind, inst)
 		end
