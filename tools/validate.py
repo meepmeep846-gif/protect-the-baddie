@@ -194,6 +194,14 @@ def check_arena(nav, dump, report):
             if math.hypot(p[0] - ox, p[2] - oz) > R - 4:
                 errors.append(f"lane {li + 1}: point outside the arena ring")
 
+    # collidable but CanQuery = false: in-game spherecasts can't see it (only barrier groups,
+    # which ArenaNav's footprints / canWalk handle, may do that)
+    for p in parts:
+        if p["cc"] and not p.get("cq", True) and p.get("cg") not in (BARRIER_GROUP, GUARD_GROUP):
+            ob = Obstacle(p, oy)
+            if ob.top > BAND[0] and ob.bottom < BAND[1] and math.hypot(p["p"][0] - ox, p["p"][2] - oz) < R:
+                warns.append(f"{p['n']} blocks enemies but raycasts can't see it (CanQuery off)")
+
     # enemy spawn pads
     for ln in nav["lanes"]:
         s = (ln["spawn"][0], ln["spawn"][2])

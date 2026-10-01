@@ -927,6 +927,11 @@ local function canWalk(match, from, to, toBaddie, radius)
 	if len < 1 then
 		return true
 	end
+	-- the arena's own footprints first: they include invisible enemy guards (Lava Rave's moat),
+	-- which are CanQuery = false so player aim rays don't hit them, so spherecasts can't see them
+	if not ArenaNav.clearLine(match.arena, a, a + delta.Unit * len, radius or 1.4) then
+		return false
+	end
 	navParams.FilterDescendantsInstances = { match.arena.model }
 	local ok, hit = pcall(workspace.Spherecast, workspace, a, radius or 1.4, delta.Unit * len, navParams)
 	if not ok then
