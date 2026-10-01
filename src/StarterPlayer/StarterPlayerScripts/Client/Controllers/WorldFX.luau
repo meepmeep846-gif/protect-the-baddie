@@ -240,11 +240,51 @@ local function lightingEffect(className)
 	return nil
 end
 
+-- the lobby keeps whatever the server set up (snapshotted before the first map look is applied)
+local lobbyLook = nil
+local function snapshotLook()
+	local atmo = lightingEffect("Atmosphere")
+	local cc = lightingEffect("ColorCorrectionEffect")
+	local bloom = lightingEffect("BloomEffect")
+	local rays = lightingEffect("SunRaysEffect")
+	local sky = lightingEffect("Sky")
+	return {
+		ClockTime = Lighting.ClockTime,
+		Brightness = Lighting.Brightness,
+		Ambient = Lighting.Ambient,
+		OutdoorAmbient = Lighting.OutdoorAmbient,
+		Diffuse = Lighting.EnvironmentDiffuseScale,
+		Specular = Lighting.EnvironmentSpecularScale,
+		AtmoColor = atmo and atmo.Color,
+		AtmoDecay = atmo and atmo.Decay,
+		AtmoDensity = atmo and atmo.Density,
+		AtmoHaze = atmo and atmo.Haze,
+		AtmoGlare = atmo and atmo.Glare,
+		Tint = cc and cc.TintColor,
+		Saturation = cc and cc.Saturation,
+		Contrast = cc and cc.Contrast,
+		CCBrightness = cc and cc.Brightness,
+		Bloom = bloom and bloom.Intensity,
+		SunRays = rays and rays.Intensity,
+		Stars = sky and sky.StarCount,
+		SunSize = sky and sky.SunAngularSize,
+		MoonSize = sky and sky.MoonAngularSize,
+	}
+end
+
 -- Config.Maps[mapId].Lighting: ClockTime, Brightness, Ambient, OutdoorAmbient, Atmo*, Tint,
--- Saturation, Contrast + optional Bloom, SunRays, Diffuse, Specular, Stars, SunSize, MoonSize
+-- Saturation, Contrast + optional Bloom, SunRays, Diffuse, Specular, Stars, SunSize, MoonSize.
+-- `mapId` "Lobby" restores the snapshot.
 local function applyLook(mapId)
-	local def = Config.Maps[mapId]
-	local L = def and def.Lighting
+	-- the very first call sees the untouched server lighting: that's the lobby look
+	lobbyLook = lobbyLook or snapshotLook()
+	local L
+	if mapId == "Lobby" then
+		L = lobbyLook
+	else
+		local def = Config.Maps[mapId]
+		L = def and def.Lighting
+	end
 	if not L or currentLook == mapId then
 		return
 	end
@@ -267,14 +307,14 @@ local function applyLook(mapId)
 	Lighting.ClockTime = L.ClockTime or 14
 	set(Lighting, {
 		Brightness = L.Brightness or 2,
-		Ambient = L.Ambient,
-		OutdoorAmbient = L.OutdoorAmbient,
+		Ambient = L.Ambient or Color3.fromRGB(110, 100, 120),
+		OutdoorAmbient = L.OutdoorAmbient or Color3.fromRGB(150, 140, 160),
 		EnvironmentDiffuseScale = L.Diffuse or 0.6,
 		EnvironmentSpecularScale = L.Specular or 0.6,
 	})
 	set(lightingEffect("Atmosphere"), {
-		Color = L.AtmoColor,
-		Decay = L.AtmoDecay,
+		Color = L.AtmoColor or Color3.fromRGB(200, 210, 230),
+		Decay = L.AtmoDecay or Color3.fromRGB(120, 130, 170),
 		Density = L.AtmoDensity or 0.3,
 		Haze = L.AtmoHaze or 1,
 		Glare = L.AtmoGlare or 0.3,
@@ -315,7 +355,7 @@ local function refreshLook()
 		local m = State.match
 		applyLook((m and m.map) or myArenaMap() or Config.DefaultMap)
 	else
-		applyLook(Config.DefaultMap)
+		applyLook("Lobby")
 	end
 end
 
