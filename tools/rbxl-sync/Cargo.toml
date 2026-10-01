@@ -1,0 +1,10 @@
+[package]
+name = "rbxl-sync"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rbx_binary = "3.0.0"
+rbx_dom_weak = "4.2.0"
+rbx_reflection_database = "3.0.0"
+rbx_types = "*"

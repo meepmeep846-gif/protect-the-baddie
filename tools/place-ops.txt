@@ -1,0 +1,2 @@
+# Extra place edits applied by tools/sync.sh build (one per line).
+#   delete <Service>/<Path>/<To>/<Instance>
