@@ -74,7 +74,8 @@ end
 ----------------------------------------------------------------------
 -- a gate in the outer wall + the spawn tunnel behind it
 local function gateHouse(model, o, G, T)
-	local H = T.wallHeight or 12
+	local wallH = T.wallHeight or 12
+	local H = T.gateHeight or wallH -- the opening can be lower than the wall (indoor maps)
 	local a = math.rad(G)
 	local dir = V(math.cos(a), 0, math.sin(a))
 	local tan = V(-dir.Z, 0, dir.X)
@@ -111,6 +112,10 @@ local function gateHouse(model, o, G, T)
 		local p = at2(-4, k * 5.5, 0.07)
 		K.part(model, "Chevron", V(3.6, 0.1, 1), CFrame.lookAt(p, p - dir) * CFrame.Angles(0, math.rad(35), 0) * CFrame.new(-1.2, 0, 0), T.gateGlow, NEON, { canCollide = false, shadow = false })
 		K.part(model, "Chevron", V(3.6, 0.1, 1), CFrame.lookAt(p, p - dir) * CFrame.Angles(0, math.rad(-35), 0) * CFrame.new(1.2, 0, 0), T.gateGlow, NEON, { canCollide = false, shadow = false })
+	end
+	-- a lintel closes the wall above a gate that is lower than the wall
+	if wallH > H + 9 then
+		K.part(model, "GateLintel", V(width + 12, wallH - (H + 9), 3), along(at2(0, 0, H + 9 + (wallH - H - 9) / 2)), T.wall, T.wallMat or Enum.Material.SmoothPlastic)
 	end
 	-- players can't enter the tunnel (enemies walk straight through: see BARRIER_GROUP)
 	K.blocker(model, "SpawnBarrier", V(width + 2, 70, 1.5), along(at2(3, 0, 35)), ArenaBuilder.BARRIER_GROUP)
@@ -190,19 +195,6 @@ local function sandcastle(model, pos)
 	K.part(model, "FlagPole", V(0.12, 2.4, 0.12), CFrame.new(pos + V(0, 6.6, 0)), C.White, nil, { canCollide = false })
 end
 
-local function lifeguardTower(model, pos, facingPos)
-	local cf = CFrame.lookAt(pos, V(facingPos.X, pos.Y, facingPos.Z))
-	for _, x in { -2, 2 } do
-		for _, z in { -2, 2 } do
-			K.part(model, "Leg", V(0.5, 8, 0.5), cf * CFrame.new(x, 4, z), C.White, Enum.Material.WoodPlanks)
-		end
-	end
-	K.part(model, "Deck", V(5.4, 0.5, 5.4), cf * CFrame.new(0, 8, 0), rgb(255, 120, 90), Enum.Material.WoodPlanks)
-	K.part(model, "Hut", V(4.6, 3.4, 4.6), cf * CFrame.new(0, 10, 0.4), C.White, Enum.Material.WoodPlanks)
-	K.part(model, "Roof", V(6, 0.5, 6), cf * CFrame.new(0, 12, 0.2), rgb(255, 80, 80), Enum.Material.SmoothPlastic)
-	K.part(model, "Ramp", V(2.4, 0.4, 9), cf * CFrame.new(0, 4, -6.4) * CFrame.Angles(math.rad(-58), 0, 0), C.White, Enum.Material.WoodPlanks)
-end
-
 local function tikiTorch(model, pos)
 	K.part(model, "Tiki", V(0.5, 6, 0.5), CFrame.new(pos + V(0, 3, 0)), rgb(140, 95, 55), Enum.Material.Wood)
 	local bowl = K.part(model, "TikiBowl", V(1.3, 1, 1.3), CFrame.new(pos + V(0, 6.3, 0)), rgb(110, 70, 40), Enum.Material.Wood)
@@ -211,40 +203,6 @@ local function tikiTorch(model, pos)
 	flame.Heat = 5
 	flame.Parent = bowl
 	K.light(bowl, C.Orange, 14, 1.2)
-end
-
-local function planter(model, pos)
-	K.part(model, "Planter", V(4, 2, 4), CFrame.new(pos + V(0, 1, 0)), rgb(250, 245, 250), Enum.Material.Marble)
-	K.part(model, "PlanterTrim", V(4.2, 0.3, 4.2), CFrame.new(pos + V(0, 2.1, 0)), C.Yellow, Enum.Material.Metal)
-	K.ball(model, "Shrub", 3.6, pos + V(0, 3.6, 0), rgb(70, 170, 80), Enum.Material.Grass)
-	K.ball(model, "Shrub", 2.4, pos + V(0.6, 5.2, 0.3), rgb(90, 190, 95), Enum.Material.Grass)
-end
-
-local function kiosk(model, pos, a, color, text)
-	local cf = CFrame.new(pos) * CFrame.Angles(0, a, 0)
-	K.part(model, "KioskBase", V(7, 3.6, 4), cf * CFrame.new(0, 1.8, 0), C.White, Enum.Material.SmoothPlastic)
-	K.part(model, "KioskTrim", V(7.2, 0.4, 4.2), cf * CFrame.new(0, 3.7, 0), color, NEON)
-	for _, x in { -3.2, 3.2 } do
-		K.part(model, "KioskPost", V(0.4, 4, 0.4), cf * CFrame.new(x, 5.6, 0), rgb(60, 50, 70), Enum.Material.Metal)
-	end
-	K.part(model, "KioskRoof", V(8, 0.6, 5), cf * CFrame.new(0, 7.8, 0), color, Enum.Material.SmoothPlastic)
-	local sign = K.part(model, "KioskSign", V(6, 1.4, 0.3), cf * CFrame.new(0, 8.9, -2.2), C.Dark)
-	K.textLabel(K.surfaceGui(sign, Enum.NormalId.Front, 30), text, UDim2.fromScale(0.94, 0.86), UDim2.fromScale(0.03, 0.07), color, Enum.Font.LuckiestGuy)
-end
-
-local function storefront(model, o, angle, color, text)
-	-- a shop facade standing against the wall, facing the middle
-	local pos = at(o, angle, R - 4.5)
-	local cf = CFrame.lookAt(pos, V(o.X, pos.Y, o.Z))
-	K.part(model, "Facade", V(16, 13, 1), cf * CFrame.new(0, 6.5, 0), color:Lerp(Color3.new(1, 1, 1), 0.55), Enum.Material.SmoothPlastic)
-	K.part(model, "Window", V(12, 6, 0.3), cf * CFrame.new(0, 4, -0.6), rgb(200, 230, 255), Enum.Material.Glass, { transparency = 0.25, reflectance = 0.3 })
-	K.part(model, "WindowFrame", V(12.6, 0.4, 0.5), cf * CFrame.new(0, 7.2, -0.6), C.White, Enum.Material.Metal)
-	local sign = K.part(model, "StoreSign", V(10, 2.6, 0.4), cf * CFrame.new(0, 10.3, -0.8), C.Dark)
-	K.part(model, "StoreSignGlow", V(10.6, 3.2, 0.2), cf * CFrame.new(0, 10.3, -0.5), color, NEON)
-	K.textLabel(K.surfaceGui(sign, Enum.NormalId.Front, 30), text, UDim2.fromScale(0.94, 0.86), UDim2.fromScale(0.03, 0.07), color, Enum.Font.LuckiestGuy)
-	for i = 0, 4 do
-		K.part(model, "Awning", V(3.2, 0.3, 2.6), cf * CFrame.new(-6.4 + i * 3.2, 8.2, -1.8) * CFrame.Angles(math.rad(-20), 0, 0), if i % 2 == 0 then color else C.White, nil, { canCollide = false })
-	end
 end
 
 local function gravestone(model, pos, a)
@@ -809,6 +767,262 @@ local function beachDress(model, o, L)
 end
 
 ----------------------------------------------------------------------
+-- GLAM MALL pieces
+----------------------------------------------------------------------
+local MALL_STORES = {
+	{ "SLAY", C.Pink }, { "DRIP", C.Cyan }, { "BOBA", rgb(190, 140, 90) }, { "NAILS", C.Purple },
+	{ "GLAM", C.Yellow }, { "SNEAKS", C.Green }, { "PETS", C.Orange }, { "SALE!", C.Red },
+}
+local MEZZ_H = 9 -- mezzanine floor height (a perch all the way round)
+local MEZZ_IN = 86 -- inner edge of the mezzanine
+
+-- a shop front on the mezzanine's face, facing the atrium
+local function shopFront(model, o, deg, store)
+	local name, color = store[1], store[2]
+	local pos = P(o, deg, MEZZ_IN - 0.2)
+	local cf = CFrame.lookAt(pos, V(o.X, pos.Y, o.Z))
+	K.part(model, "ShopGlow", V(14, 6, 0.2), cf * CFrame.new(0, 3.6, 0.05), color:Lerp(rgb(255, 255, 255), 0.65), NEON, { canCollide = false, shadow = false })
+	K.part(model, "ShopWindow", V(14, 6, 0.2), cf * CFrame.new(0, 3.6, -0.15), rgb(200, 230, 255), Enum.Material.Glass, { canCollide = false, shadow = false, transparency = 0.45, reflectance = 0.25 })
+	K.part(model, "ShopFrame", V(15, 0.5, 0.5), cf * CFrame.new(0, 6.8, -0.25), rgb(240, 225, 190), Enum.Material.Metal, { canCollide = false })
+	for _, x in { -7.3, 7.3 } do
+		K.part(model, "ShopFrame", V(0.5, 7, 0.5), cf * CFrame.new(x, 3.5, -0.25), rgb(240, 225, 190), Enum.Material.Metal, { canCollide = false })
+	end
+	-- mannequins in the window
+	for _, x in { -4, 0, 4 } do
+		K.part(model, "Mannequin", V(1.1, 3.4, 0.7), cf * CFrame.new(x, 2.4, 0.25), rgb(250, 245, 245), Enum.Material.SmoothPlastic, { canCollide = false })
+		K.ball(model, "MannequinHead", 0.9, (cf * CFrame.new(x, 4.6, 0.25)).Position, rgb(250, 245, 245), Enum.Material.SmoothPlastic, { canCollide = false })
+		K.part(model, "Outfit", V(1.3, 1.8, 0.8), cf * CFrame.new(x, 2.9, 0.2), color, Enum.Material.Fabric, { canCollide = false })
+	end
+	local sign = K.part(model, "ShopSign", V(10, 1.8, 0.4), cf * CFrame.new(0, 8, -0.4), C.Dark, Enum.Material.SmoothPlastic, { canCollide = false })
+	K.part(model, "ShopSignGlow", V(10.6, 2.4, 0.2), cf * CFrame.new(0, 8, -0.15), color, NEON, { canCollide = false, shadow = false })
+	K.textLabel(K.surfaceGui(sign, Enum.NormalId.Front, 30), name, UDim2.fromScale(0.94, 0.86), UDim2.fromScale(0.03, 0.07), color, Enum.Font.LuckiestGuy)
+end
+
+-- big store signs on the upper floor (outer wall, above the mezzanine)
+local function upperSign(model, o, deg, store)
+	local pos = P(o, deg, R - 1.7)
+	local cf = CFrame.lookAt(pos, V(o.X, pos.Y, o.Z))
+	local sign = K.part(model, "UpperSign", V(16, 4, 0.5), cf * CFrame.new(0, MEZZ_H + 9, 0), C.Dark, Enum.Material.SmoothPlastic, { canCollide = false })
+	K.part(model, "UpperSignGlow", V(17, 5, 0.2), cf * CFrame.new(0, MEZZ_H + 9, 0.3), store[2], NEON, { canCollide = false, shadow = false })
+	K.textLabel(K.surfaceGui(sign, Enum.NormalId.Front, 25), store[1], UDim2.fromScale(0.94, 0.86), UDim2.fromScale(0.03, 0.07), store[2], Enum.Font.LuckiestGuy)
+	K.part(model, "UpperWindow", V(18, 6, 0.2), cf * CFrame.new(0, MEZZ_H + 3.6, 0.3), store[2]:Lerp(rgb(255, 255, 255), 0.7), NEON, { canCollide = false, shadow = false, transparency = 0.2 })
+end
+
+-- an escalator up to the mezzanine: a ramp with steel sides + neon handrails
+local function escalator(model, o, deg)
+	local top = P(o, deg, MEZZ_IN, MEZZ_H)
+	local down = -(top - V(o.X, top.Y, o.Z)).Unit
+	local length = 20
+	K.ramp(model, "Escalator", top, down, length, 7, rgb(120, 125, 140), Enum.Material.DiamondPlate)
+	local side = V(-down.Z, 0, down.X)
+	for _, s in { -1, 1 } do
+		local a = top + side * (s * 3.9) + V(0, 1.4, 0)
+		local b = top + down * length + side * (s * 3.9) + V(0, 1.4 - MEZZ_H, 0)
+		K.beam(model, "EscalatorSide", a - V(0, 1.2, 0), b - V(0, 1.2, 0), 0.8, rgb(235, 235, 245), Enum.Material.Metal, { canCollide = false })
+		K.beam(model, "Handrail", a, b, 0.3, C.Pink, NEON, { canCollide = false, shadow = false })
+	end
+end
+
+-- a kiosk island in the middle of an aisle
+local function mallKiosk(model, pos, faceDeg, store, text)
+	local cf = CFrame.new(pos) * CFrame.Angles(0, math.rad(-faceDeg - 90), 0)
+	K.part(model, "KioskBase", V(9, 3.6, 14), cf * CFrame.new(0, 1.8, 0), rgb(250, 245, 250), Enum.Material.Marble)
+	K.part(model, "KioskTrim", V(9.2, 0.4, 14.2), cf * CFrame.new(0, 3.7, 0), store[2], NEON, { canCollide = false, shadow = false })
+	for _, x in { -3.8, 3.8 } do
+		for _, z in { -6.3, 6.3 } do
+			K.part(model, "KioskPost", V(0.4, 4.4, 0.4), cf * CFrame.new(x, 6.1, z), rgb(235, 220, 180), Enum.Material.Metal, { canCollide = false })
+		end
+	end
+	K.part(model, "KioskRoof", V(10, 0.6, 15), cf * CFrame.new(0, 8.5, 0), store[2]:Lerp(rgb(255, 255, 255), 0.3), Enum.Material.SmoothPlastic, { canCollide = false })
+	local sign = K.part(model, "KioskSign", V(0.4, 1.6, 8), cf * CFrame.new(0, 9.7, 0), C.Dark, Enum.Material.SmoothPlastic, { canCollide = false })
+	for _, face in { Enum.NormalId.Left, Enum.NormalId.Right } do
+		K.textLabel(K.surfaceGui(sign, face, 30), text, UDim2.fromScale(0.94, 0.86), UDim2.fromScale(0.03, 0.07), store[2], Enum.Font.LuckiestGuy)
+	end
+	for i = -1, 1 do
+		K.part(model, "Merch", V(1.2, 1, 1.2), cf * CFrame.new(-2.5, 4.4, i * 4), MALL_STORES[(i + 3) % #MALL_STORES + 1][2], Enum.Material.SmoothPlastic, { canCollide = false })
+	end
+end
+
+-- a marble planter island with an indoor palm
+local function mallPlanter(model, pos, faceDeg)
+	local cf = CFrame.new(pos) * CFrame.Angles(0, math.rad(-faceDeg - 90), 0)
+	K.part(model, "PlanterIsland", V(9, 2.4, 8), cf * CFrame.new(0, 1.2, 0), rgb(245, 240, 245), Enum.Material.Marble)
+	K.part(model, "PlanterTrim", V(9.3, 0.3, 8.3), cf * CFrame.new(0, 2.5, 0), C.Yellow, Enum.Material.Metal, { canCollide = false })
+	K.part(model, "PlanterSoil", V(8.4, 0.2, 7.4), cf * CFrame.new(0, 2.45, 0), rgb(70, 55, 45), Enum.Material.Ground, { canCollide = false })
+	K.palm(model, (cf * CFrame.new(0, 2.4, 0)).Position, V(0.2, 0, 0.1), 4)
+	for _, x in { -3, 3 } do
+		K.ball(model, "Shrub", 2.6, (cf * CFrame.new(x, 3.4, 2.4)).Position, rgb(70, 165, 85), Enum.Material.Grass, { canCollide = false })
+	end
+end
+
+-- a glass-topped display counter (part of the diagonal partitions; players hop them)
+local function displayCounter(model, a, b)
+	local len = (b - a).Magnitude
+	local cf = CFrame.lookAt((a + b) / 2, b)
+	K.part(model, "Counter", V(3, 2.6, len), cf * CFrame.new(0, 1.3, 0), rgb(250, 245, 250), Enum.Material.Marble)
+	K.part(model, "CounterGlass", V(2.6, 0.8, len - 0.4), cf * CFrame.new(0, 3, 0), rgb(210, 235, 255), Enum.Material.Glass, { transparency = 0.5, reflectance = 0.2 })
+	K.part(model, "CounterGlow", V(2.2, 0.15, len - 0.8), cf * CFrame.new(0, 2.65, 0), C.Pink, NEON, { canCollide = false, shadow = false })
+	for i = -1, 1, 2 do
+		K.part(model, "Jewel", V(0.6, 0.6, 0.6), cf * CFrame.new(0, 2.9, i * len / 4) * CFrame.Angles(0, 0.7, 0.7), if i > 0 then C.Cyan else C.Yellow, NEON, { canCollide = false, shadow = false })
+	end
+end
+
+local function mallLayout(model, o, T)
+	-- the mezzanine: a balcony ring right round the atrium (gaps at the 4 corridors)
+	local gaps = {}
+	for _, G in GATES do
+		gaps[G] = 14
+	end
+	local mezzR = (MEZZ_IN + R - 1.5) / 2
+	K.arcWall(model, "Mezzanine", o, mezzR, MEZZ_H, R - 1.5 - MEZZ_IN, gaps, rgb(245, 235, 245), Enum.Material.Marble, { maxSeg = 12 })
+	K.arcWall(model, "MezzanineFloor", o + V(0, MEZZ_H, 0), mezzR, 0.2, R - 1.5 - MEZZ_IN, gaps, rgb(235, 220, 235), Enum.Material.Marble, { maxSeg = 12, canCollide = false })
+	K.arcWall(model, "MezzanineTrim", o + V(0, MEZZ_H - 0.5, 0), MEZZ_IN + 0.15, 0.45, 0.4, gaps, C.Pink, NEON, { maxSeg = 12, canCollide = false })
+	local railGaps = {}
+	for _, G in GATES do
+		railGaps[G] = 14
+		railGaps[G + 45] = 4
+	end
+	for _, p in K.arcWall(model, "GlassRail", o + V(0, MEZZ_H, 0), MEZZ_IN + 0.4, 2.6, 0.4, railGaps, rgb(210, 235, 255), Enum.Material.Glass, { maxSeg = 12 }) do
+		p.Transparency = 0.55
+		p.CastShadow = false
+	end
+	for _, G in GATES do
+		escalator(model, o, G + 45)
+	end
+	-- THE DEFENCE RING: a marble fountain basin around her runway, openings on the axes
+	local basin = K.arcWall(model, "FountainBasin", o, 21, 2.6, 2.5, { [0] = 7, [90] = 7, [180] = 7, [270] = 7 }, rgb(250, 245, 250), Enum.Material.Marble, { maxSeg = 8 })
+	for _, p in basin do
+		K.part(model, "BasinTrim", V(p.Size.X, 0.3, 2.8), p.CFrame * CFrame.new(0, 1.45, 0), C.Yellow, Enum.Material.Metal, { canCollide = false })
+	end
+	-- display-counter partitions on the diagonals split the floor into four store halls
+	for _, G in GATES do
+		local d = G + 45
+		displayCounter(model, P(o, d, 29), P(o, d, 41))
+		displayCounter(model, P(o, d, 47), P(o, d, 59))
+	end
+	-- aisles: a kiosk then a planter island force a single-file S-weave down every aisle
+	local function lat(l, r)
+		return math.deg(math.asin(l / r))
+	end
+	local lanes = {}
+	for gi, G in GATES do
+		local s = if gi % 2 == 0 then -1 else 1
+		mallKiosk(model, P(o, G + lat(7 * s, 66), 66), G, MALL_STORES[gi * 2 - 1], ({ "BOBA BAR", "PRETZELS", "PHONE CASES", "CANDY" })[gi])
+		mallPlanter(model, P(o, G + lat(-7 * s, 40), 40), G)
+		local pts = {
+			{ 0, R - 10 },
+			{ lat(-6.5 * s, 76), 76 },
+			{ lat(-6.5 * s, 56), 56 },
+			{ lat(6.5 * s, 46), 46 },
+			{ lat(6.5 * s, 32), 32 },
+			{ 0, 26 },
+			{ 0, 14 },
+		}
+		-- the east + west corridors open first; bosses stride in from the north + south
+		table.insert(lanes, lane(o, G, pts, { minWave = if G == 0 or G == 180 then 1 else 3, boss = G == 90 or G == 270 }))
+	end
+	return { lanes = lanes, spawnAngles = { 45, 135, 225, 315 }, spawnRadius = 13 }
+end
+
+local function mallDress(model, o, L)
+	-- the marble floor gets an inlaid pattern: dark bands + a starburst between the aisles
+	local floorTone = rgb(222, 212, 228)
+	-- (largest first: each smaller disc pair sits a hair higher)
+	for k, band in { { 84, 2 }, { 62, 2 }, { 30, 2.4 } } do
+		local r, w = band[1], band[2]
+		K.part(model, "Inlay", V(0.1, (r + w) * 2, (r + w) * 2), CFrame.new(o + V(0, 0.03 + k * 0.004, 0)) * K.ROT_UP, if k == 3 then rgb(235, 200, 120) else rgb(120, 95, 140), Enum.Material.Marble, { shape = K.CYL, canCollide = false, shadow = false })
+		K.part(model, "InlayFill", V(0.1, r * 2, r * 2), CFrame.new(o + V(0, 0.032 + k * 0.004, 0)) * K.ROT_UP, floorTone, Enum.Material.Marble, { shape = K.CYL, canCollide = false, shadow = false })
+	end
+	for i = 0, 7 do
+		local deg = i * 45 + 22.5
+		strip(model, "InlayRay", P(o, deg, 33), P(o, deg, 82), 1.2, rgb(120, 95, 140), Enum.Material.Marble, 0.05)
+	end
+	-- aisle runners: carpet down each lane
+	for _, ln in L.lanes do
+		local pts = { P(o, ln.gate, R - 2) }
+		for _, p in ln.points do
+			table.insert(pts, p)
+		end
+		for i = 1, #pts - 2 do
+			strip(model, "Runner", pts[i], pts[i + 1], 5, rgb(205, 60, 120), Enum.Material.Fabric, 0.07)
+		end
+	end
+	-- her runway + fountain inside the basin
+	K.part(model, "FountainWater", V(0.2, 39, 39), CFrame.new(o + V(0, 0.15, 0)) * K.ROT_UP, rgb(120, 210, 255), Enum.Material.Glass, { shape = K.CYL, canCollide = false, shadow = false, transparency = 0.35 })
+	K.part(model, "Runway", V(6, 0.3, 36), CFrame.new(o + V(0, 0.2, 0)), rgb(255, 120, 190), Enum.Material.Fabric, { canCollide = false, shadow = false })
+	K.part(model, "RunwayCross", V(36, 0.28, 6), CFrame.new(o + V(0, 0.19, 0)), rgb(255, 120, 190), Enum.Material.Fabric, { canCollide = false, shadow = false })
+	for _, deg in { 45, 135, 225, 315 } do
+		local jet = K.part(model, "FountainJet", V(9, 1.2, 1.2), CFrame.new(P(o, deg, 17, 4.5)) * K.ROT_UP, rgb(200, 240, 255), Enum.Material.Glass, { shape = K.CYL, canCollide = false, shadow = false, transparency = 0.3 })
+		jet:SetAttribute("PulseScale", 0.25)
+		K.tag(jet, "Pulse")
+		K.ball(model, "JetSpray", 2.4, P(o, deg, 17, 9.2), rgb(220, 245, 255), Enum.Material.Glass, { canCollide = false, shadow = false, transparency = 0.4 })
+	end
+	-- shop fronts under the mezzanine + big signs above it
+	local s = 0
+	for _, G in GATES do
+		for _, off in { 25, 65 } do
+			s += 1
+			shopFront(model, o, G + off, MALL_STORES[s])
+			upperSign(model, o, G + off, MALL_STORES[(s + 3) % #MALL_STORES + 1])
+		end
+	end
+	-- benches by the counters, shopping bags, a sale bin in every hall
+	for gi, G in GATES do
+		local d = G + 45
+		bench(model, P(o, d + 7, 34), d + 97, rgb(235, 220, 180))
+		bench(model, P(o, d - 7, 34), d - 97, rgb(235, 220, 180))
+		for i = 0, 2 do
+			K.part(model, "Bag", V(1.4, 1.8, 0.7), CFrame.new(P(o, d + 12 + i * 1.6, 75, 0.9)) * CFrame.Angles(0, i, 0), MALL_STORES[(i + gi) % #MALL_STORES + 1][2], Enum.Material.SmoothPlastic, { canCollide = false })
+		end
+		local bin = P(o, d - 12, 74)
+		K.part(model, "SaleBin", V(5, 2.4, 5), CFrame.new(bin + V(0, 1.2, 0)), rgb(255, 80, 80), Enum.Material.SmoothPlastic)
+		K.part(model, "SaleBinGoods", V(4.4, 0.6, 4.4), CFrame.new(bin + V(0, 2.5, 0)), MALL_STORES[gi + 2][2], Enum.Material.Fabric, { canCollide = false })
+	end
+	-- glass roof on a steel frame (the frame's shadows sweep the floor)
+	local roofY = 34
+	K.part(model, "GlassRoof", V(0.6, R * 2 + 4, R * 2 + 4), CFrame.new(o + V(0, roofY + 0.6, 0)) * K.ROT_UP, rgb(200, 230, 255), Enum.Material.Glass, { shape = K.CYL, canCollide = false, shadow = false, transparency = 0.6 })
+	for i = 0, 11 do
+		local deg = i * 30 + 15
+		K.beam(model, "RoofBeam", P(o, deg, 4, roofY), P(o, deg, R + 1, roofY), 1.1, rgb(235, 235, 245), Enum.Material.Metal, { canCollide = false })
+	end
+	for _, r in { 40, 72 } do
+		K.arcWall(model, "RoofRing", o + V(0, roofY - 0.6, 0), r, 1.2, 1.1, nil, rgb(235, 235, 245), Enum.Material.Metal, { maxSeg = 20, canCollide = false })
+	end
+	-- the chandelier over her: crystal rings that slowly turn
+	local chand = K.model(model, "Chandelier")
+	K.part(chand, "ChandelierRod", V(0.4, 7, 0.4), CFrame.new(o + V(0, roofY - 3.5, 0)), rgb(240, 220, 160), Enum.Material.Metal, { canCollide = false })
+	for k, r in { 6, 4 } do
+		local y = roofY - 7 - k * 2
+		for i = 0, 11 do
+			local a = i / 12 * math.pi * 2
+			K.ball(chand, "Crystal", 0.9, o + V(math.cos(a) * r, y, math.sin(a) * r), rgb(230, 245, 255), Enum.Material.Glass, { canCollide = false, shadow = false, transparency = 0.15 })
+		end
+		K.part(chand, "ChandelierRing", V(0.4, r * 2 + 0.6, r * 2 + 0.6), CFrame.new(o + V(0, y + 0.6, 0)) * K.ROT_UP, rgb(255, 225, 140), NEON, { shape = K.CYL, canCollide = false, shadow = false, transparency = 0.3 })
+	end
+	local core = K.ball(chand, "ChandelierCore", 2.6, o + V(0, roofY - 13, 0), rgb(255, 245, 210), NEON, { canCollide = false })
+	K.light(core, rgb(255, 235, 200), 40, 1.6)
+	chand:SetAttribute("Center", o + V(0, roofY - 9, 0))
+	chand:SetAttribute("Axis", V(0, 1, 0))
+	chand:SetAttribute("SpinSpeed", 0.25)
+	K.tag(chand, "SpinRing")
+	-- sale banners hanging from the roof
+	for i, deg in { 45, 135, 225, 315 } do
+		local pos = P(o, deg, 58, roofY - 10)
+		local cf = CFrame.lookAt(pos, V(o.X, pos.Y, o.Z))
+		local banner = K.part(model, "Banner", V(7, 14, 0.2), cf, if i % 2 == 0 then C.Pink else C.Purple, Enum.Material.Fabric, { canCollide = false })
+		K.textLabel(K.surfaceGui(banner, Enum.NormalId.Front, 20), ({ "BLACK FRIDAY", "70% OFF", "MEGA SALE", "SLAY ALL DAY" })[i], UDim2.fromScale(0.9, 0.5), UDim2.fromScale(0.05, 0.25), C.Yellow, Enum.Font.LuckiestGuy)
+		K.beam(model, "BannerWire", pos + V(0, 7, 0), pos + V(0, 10, 0), 0.12, rgb(200, 200, 210), Enum.Material.Metal, { canCollide = false })
+	end
+	-- warm downlights in the shop windows' glow do the rest; a few spots over the halls
+	for _, G in GATES do
+		local lamp = K.part(model, "Downlight", V(0.5, 3, 3), CFrame.new(P(o, G + 45, 64, roofY - 1)) * K.ROT_UP, rgb(255, 245, 225), NEON, { shape = K.CYL, canCollide = false, shadow = false })
+		local spot = K.light(lamp, rgb(255, 240, 220), 40, 1.2, "SpotLight")
+		spot.Angle = 70
+		spot.Face = Enum.NormalId.Left -- the upright cylinder's -X face points down
+	end
+end
+
+----------------------------------------------------------------------
 -- themes
 ----------------------------------------------------------------------
 local THEMES = {}
@@ -837,40 +1051,16 @@ THEMES.BeachParty = {
 	dress = beachDress,
 }
 
-local STORES = {
-	{ "SLAY", C.Pink }, { "DRIP", C.Cyan }, { "BOBA", rgb(190, 140, 90) }, { "NAILS", C.Purple },
-	{ "GLAM", C.Yellow }, { "SALE!", C.Red }, { "SNEAKS", C.Green }, { "PETS", C.Orange },
-}
-
 THEMES.GlamMall = {
-	floor = rgb(236, 228, 240), floorMat = Enum.Material.Marble,
-	plaza = rgb(255, 205, 230), plazaMat = Enum.Material.Marble,
+	floor = rgb(222, 212, 228), floorMat = Enum.Material.Marble,
+	plaza = rgb(255, 215, 235), plazaMat = Enum.Material.Marble, plazaRadius = 20,
 	stage = rgb(255, 245, 210), rim = C.Yellow,
-	wall = rgb(250, 240, 250), trim = C.Yellow, wallHeight = 14,
-	path = rgb(225, 215, 235), pathMat = Enum.Material.Slate, pathEdge = C.Pink,
+	wall = rgb(250, 240, 250), trim = C.Yellow, wallMat = Enum.Material.Marble, wallHeight = 26, gateHeight = 14,
+	tunnel = rgb(225, 210, 225), tunnelMat = Enum.Material.Marble,
+	path = rgb(225, 215, 235), pathMat = Enum.Material.Marble,
 	gate = rgb(70, 55, 90), gateMat = Enum.Material.Metal, gateGlow = C.Yellow,
-	dress = function(model, o)
-		local s = 0
-		for d, a in DIAGONALS do
-			for _, off in { -0.28, 0.28 } do
-				s += 1
-				storefront(model, o, a + off, STORES[s][2], STORES[s][1])
-			end
-			kiosk(model, at(o, a, 58), a + math.pi / 2, STORES[(d * 2) % #STORES + 1][2], ({ "BOBA BAR", "PRETZELS", "PHONE CASES", "CANDY" })[d])
-			planter(model, at(o, a + 0.25, 40))
-			planter(model, at(o, a - 0.25, 40))
-			-- fountain on every diagonal
-			local f = at(o, a, 32)
-			K.part(model, "FountainBase", V(1.2, 9, 9), CFrame.new(f + V(0, 0.6, 0)) * K.ROT_UP, C.White, Enum.Material.Marble, { shape = K.CYL })
-			K.part(model, "FountainWater", V(0.2, 8, 8), CFrame.new(f + V(0, 1.2, 0)) * K.ROT_UP, rgb(130, 215, 255), Enum.Material.Glass, { shape = K.CYL, transparency = 0.3, canCollide = false })
-			K.part(model, "FountainSpout", V(3, 1, 1), CFrame.new(f + V(0, 2.2, 0)) * K.ROT_UP, C.Yellow, Enum.Material.Metal, { shape = K.CYL })
-			-- shopping bags
-			for i = 0, 2 do
-				K.part(model, "Bag", V(1.4, 1.8, 0.7), CFrame.new(at(o, a + 0.06 * i, 50, 0.9)) * CFrame.Angles(0, i, 0), STORES[(i + d) % #STORES + 1][2], Enum.Material.SmoothPlastic)
-			end
-			K.lamp(model, at(o, a, 80), C.Yellow, 10)
-		end
-	end,
+	layout = mallLayout,
+	dress = mallDress,
 }
 
 THEMES.HauntedProm = {
