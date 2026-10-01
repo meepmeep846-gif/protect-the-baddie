@@ -146,7 +146,8 @@ Env.lookAt = lookAt
 Env.CFrame = setmetatable({ lookAt = lookAt }, { __index = CFrame })
 
 -- builds a sandbox for one DataModel. Returns `requireModule(moduleScript)`.
-function Env.new(game)
+-- `extra` overrides sandbox globals (e.g. a simulated `task` / `os` for tools/simai.luau).
+function Env.new(game, extra)
 	Env.install()
 	local services = {}
 	local collection = {
@@ -185,6 +186,14 @@ function Env.new(game)
 		Stepped = signal,
 	}
 	services.Players = { GetPlayers = function() return {} end, PlayerAdded = signal, PlayerRemoving = signal, LocalPlayer = nil }
+	local store = setmetatable({}, { __index = function() return function() end end })
+	services.DataStoreService = {
+		GetDataStore = function() return store end,
+		GetOrderedDataStore = function() return store end,
+	}
+	services.MarketplaceService = setmetatable({ PromptProductPurchaseFinished = signal, PromptGamePassPurchaseFinished = signal }, { __index = function() return function() end end })
+	services.TeleportService = setmetatable({}, { __index = function() return function() end end })
+	services.HttpService = { JSONEncode = function() return "{}" end, JSONDecode = function() return {} end, GenerateGUID = function() return "guid" end }
 
 	local gameProxy = setmetatable({
 		GetService = function(_, name)
@@ -235,6 +244,10 @@ function Env.new(game)
 		PhysicalProperties = roblox.PhysicalProperties,
 		Faces = roblox.Faces,
 		Axes = roblox.Axes,
+		-- physics queries can't run here; scripts may still build their params at load time
+		RaycastParams = { new = function() return {} end },
+		OverlapParams = { new = function() return {} end },
+		TweenInfo = { new = function(...) return { ... } end },
 		warn = function(...)
 			print("[warn]", ...)
 		end,
@@ -247,6 +260,9 @@ function Env.new(game)
 			delay = function() end,
 		},
 	}
+	for k, v in extra or {} do
+		baseEnv[k] = v
+	end
 	requireModule = function(module)
 		if cache[module] ~= nil then
 			return cache[module]
@@ -258,7 +274,8 @@ function Env.new(game)
 		end
 		local source = module.Source
 		-- Lune can't derive BasePart.Position from CFrame; rewrite the few reads builders do
-		source = string.gsub(source, "root%.Position%.Y", "root.CFrame.Position.Y")
+		source = string.gsub(source, "root%.Position", "root.CFrame.Position")
+		source = string.gsub(source, "or d%.Position", "or d.CFrame.Position")
 		local fn = luau.load(source, { debugName = module:GetFullName(), environment = env, injectGlobals = true })
 		local result = fn()
 		cache[module] = result

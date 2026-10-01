@@ -31,4 +31,9 @@ local busy = MB.arenas[2]; busy.busy = true
 local f = MB.findArena(busy.mapId)
 assert(f ~= busy, "findArena must skip busy arenas")
 print("findArena for busy map ->", f.mapId)
+-- the systems that use the arenas must load (requires + module-level code)
+for _, name in { "Matches", "Squads", "Abilities" } do
+	local ok, err = pcall(req, game.ServerScriptService.Server.Systems[name])
+	assert(ok, name .. " failed to load: " .. tostring(err))
+end
 print("OK")

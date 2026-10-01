@@ -14,6 +14,7 @@ for i in 1 2 3 4 5; do
 done
 python3 tools/validate.py tools/out
 lune run tools/simnav
+lune run tools/simai 150
 if [[ "${1:-}" == "--render" ]]; then
 	for i in 1 2 3 4 5; do
 		python3 tools/render.py "tools/out/Arena$i.json" "tools/out/Arena$i.png" --width 960 --height 600 &
