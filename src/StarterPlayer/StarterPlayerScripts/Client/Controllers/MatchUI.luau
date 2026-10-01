@@ -37,6 +37,7 @@ local PAD_KEYS = { Enum.KeyCode.ButtonX, Enum.KeyCode.ButtonY, Enum.KeyCode.Butt
 
 local hud
 local top = {} -- wave, sub, baddie, boss
+local lastVictory = false -- how the last run ended (the headline says VICTORY! or GAME OVER)
 local run = {} -- coins, kills, gems, xp, pill, mode
 local squad = {} -- frame, rows
 local vitals = {} -- frame, bar, label, status
@@ -916,6 +917,8 @@ end
 
 local function showGameOver(summary)
 	local victory = summary.victory == true
+	lastVictory = victory
+	top.wave.Text = if victory then "VICTORY!" else "GAME OVER"
 	local panel = go.panel
 	panel.setTitle(if victory then "SHE SURVIVED!" elseif summary.reason == "Abandoned" then "SQUAD LEFT THE ARENA" else "THE BADDIE HAS FALLEN")
 	panel.setAccent(if victory then "Green" else "Red")
@@ -1172,7 +1175,7 @@ local function updateMatch(snap)
 		top.wave.Text = `WAVE {snap.wave}`
 		setSub("SHE'S DOWN!", "heart", T.Danger)
 	elseif snap.state == "Over" then
-		top.wave.Text = "GAME OVER"
+		top.wave.Text = if lastVictory then "VICTORY!" else "GAME OVER"
 		setSub("", "skull")
 		comboUI.frame.Visible = false
 		combo.count = 0
@@ -1292,6 +1295,7 @@ local function resetForMatch(inMatch)
 	lastBaddieHp = nil
 	lastState = nil
 	waveSeen = nil
+	lastVictory = false
 	seenEnemies = {}
 	enemyQueue = {}
 	combo.count = 0

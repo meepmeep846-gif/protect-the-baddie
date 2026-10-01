@@ -234,6 +234,7 @@ local function emit(p, parentAbs, depth)
 				"color:" .. rgba(color, tt),
 				"white-space:" .. (if readProp(p, "TextWrapped") then "normal" else "nowrap"),
 				"overflow-wrap:anywhere",
+				"white-space:pre-line",
 			}
 			for _, c in data[p].children do
 				if data[c].class == "UIStroke" and readProp(c, "Enabled") ~= false and readProp(c, "ApplyStrokeMode") ~= E.ApplyStrokeMode.Border then
