@@ -393,12 +393,17 @@ local function fireEvent(p, key, ...)
 	end
 end
 
+local readProp
+
 local function propChanged(p, key)
 	layoutVersion += 1
 	local rec = data[p]
 	local s = rec.propSignals[key]
 	if s then
 		s:Fire()
+	end
+	if key == "Health" and rec.class == "Humanoid" then
+		fireEvent(p, "HealthChanged", readProp(p, "Health"))
 	end
 	if key == "Value" and isA(p, "ValueBase") then
 		-- Value objects pass the new value to Changed, not the property name
@@ -543,7 +548,7 @@ local computed = {}
 local overrides = {} -- [class][method] = fn(self, ...)
 local sourceOf = setmetatable({}, { __mode = "k" }) -- script proxy -> source path
 
-local function readProp(p, key)
+readProp = function(p, key)
 	local rec = data[p]
 	if rec.extra[key] ~= nil then
 		return rec.extra[key]
@@ -1106,7 +1111,9 @@ local function naturalSize(p, csize, pk)
 			total += math.max(0, n - 1) * (pad.Offset * pk)
 			ext = if horiz then v2(total, cross) else v2(cross, total)
 		elseif isA(p, "TextLabel") or isA(p, "TextButton") or isA(p, "TextBox") then
-			ext = v2(#(readProp(p, "Text") or "") * (readProp(p, "TextSize") or 14) * 0.5, textHeightEstimate(p, w))
+			local font = readProp(p, "Font")
+			local em = if font and font.Name == "LuckiestGuy" then 0.62 elseif font and string.find(font.Name, "Builder") then 0.53 else 0.57
+			ext = v2(#(readProp(p, "Text") or "") * (readProp(p, "TextSize") or 14) * em, textHeightEstimate(p, w))
 		else
 			for _, c in guiChildren(p) do
 				local cs = naturalSize(c, v2(w, h), pk)

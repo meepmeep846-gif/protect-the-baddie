@@ -576,6 +576,187 @@ list.icons = function(ctx)
 	shot(ctx, "icons")
 end
 
+-- give the local player weapon tools (what the server does when a match starts)
+local function giveWeapons(ctx, ids)
+	local Sim, Client = ctx.Sim, ctx.Client
+	local bp = Client.player:FindFirstChildOfClass("Backpack")
+	for _, id in ids do
+		local tool = Sim.new("Tool")
+		tool.Name = id
+		tool:SetAttribute("WeaponId", id)
+		local handle = Sim.new("Part")
+		handle.Name = "Handle"
+		handle.Parent = tool
+		tool.Parent = bp
+	end
+end
+Scenarios.giveWeapons = giveWeapons
+
+local function matchScene(ctx, server)
+	local Sim, Client = ctx.Sim, ctx.Client
+	server.startMatch()
+	giveWeapons(ctx, { "Blaster", "BonkBat", "RapidBlaster", "GlitterShotgun", "ZapWand", "HairsprayFlamer" })
+	Sim.advance(1)
+	local char = Client.player.Character
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local bp = Client.player:FindFirstChildOfClass("Backpack")
+	local first = bp:GetChildren()[1]
+	if first then
+		first.Parent = char
+	end
+	local m = server.match
+	m.state = "Wave"
+	m.wave = 7
+	m.enemiesLeft = 14
+	m.myCoins = 1240
+	m.myKills = 86
+	m.myXP = 410
+	m.myGems = 3
+	m.baddieHp = 640
+	m.boss = { name = "ZOMBIE KING", hp = 3900, max = 5000, family = "Zombie" }
+	server.pushMatch()
+	hum.Health = 62
+	Client.fire("FX", "Combo", 23, 0.23, nil, 4)
+	Sim.advance(1.2)
+end
+Scenarios.matchScene = matchScene
+
+list.matchshots = function(ctx)
+	local Sim, Client = ctx.Sim, ctx.Client
+	local server = enterLobby(ctx)
+	matchScene(ctx, server)
+	shot(ctx, "match_1080p")
+	Client.fire("FX", "Wave", 8, false, 18)
+	Sim.advance(0.5)
+	shot(ctx, "match_banner")
+	Client.setInput("Touch")
+	Sim.setViewport(844, 390)
+	Sim.advance(1)
+	shot(ctx, "match_phone")
+	Client.setInput("Mouse")
+	Sim.setViewport(1024, 768)
+	Sim.advance(1)
+	shot(ctx, "match_4x3")
+	Sim.setViewport(1920, 1080)
+	Sim.advance(3)
+	server.match.state = "Over"
+	server.pushMatch()
+	server.gameOver(true)
+	Sim.advance(6)
+	shot(ctx, "match_gameover")
+end
+
+list.match = function(ctx)
+	local Sim, Client = ctx.Sim, ctx.Client
+	local server = enterLobby(ctx)
+	local root = ui(Client).Root
+	local K = Sim.EnumProxy.KeyCode
+	step(ctx, "start match: HUD swaps", function()
+		matchScene(ctx, server)
+		expect(ctx, root.MatchHUD.Visible, "MatchHUD visible")
+		expect(ctx, not root.LobbyHUD.Visible, "LobbyHUD hidden")
+		expect(ctx, root.WeaponBar.Visible, "WeaponBar visible")
+		expect(ctx, Client.coreGui["Enum.CoreGuiType.Backpack"] == false, "default backpack hidden")
+		expect(ctx, Client.coreGui["Enum.CoreGuiType.Health"] == false, "default health bar hidden")
+	end)
+	layoutSweep(ctx, "match hud", function()
+		return { root.MatchHUD, root.WeaponBar }
+	end)
+	step(ctx, "hotbar keeps slot order when equipping", function()
+		local char = Client.player.Character
+		Client.key(K.Three)
+		Sim.advance(0.3)
+		local tool = char:FindFirstChildOfClass("Tool")
+		expect(ctx, tool and tool:GetAttribute("WeaponId") == "RapidBlaster", "key 3 equips RapidBlaster (got " .. tostring(tool and tool:GetAttribute("WeaponId")) .. ")")
+		Client.key(K.One)
+		Sim.advance(0.3)
+		tool = char:FindFirstChildOfClass("Tool")
+		expect(ctx, tool and tool:GetAttribute("WeaponId") == "Blaster", "key 1 equips Blaster")
+		Client.gamepadButton(K.ButtonR1)
+		Sim.advance(0.3)
+		tool = char:FindFirstChildOfClass("Tool")
+		expect(ctx, tool and tool:GetAttribute("WeaponId") == "BonkBat", "R1 cycles to BonkBat")
+		Client.gamepadButton(K.ButtonL1)
+		Client.gamepadButton(K.ButtonL1)
+		Sim.advance(0.3)
+		tool = char:FindFirstChildOfClass("Tool")
+		expect(ctx, tool and tool:GetAttribute("WeaponId") == "ZapWand", "L1 wraps to the last weapon (got " .. tostring(tool and tool:GetAttribute("WeaponId")) .. ")")
+		local slot1 = root.WeaponBar.Hotbar.Slot1
+		expect(ctx, slot1.Visible, "slot 1 visible while another weapon is equipped")
+	end)
+	step(ctx, "arsenal open / equip / close", function()
+		clickText(ctx, "ALL", root.WeaponBar)
+		expect(ctx, root.WeaponBar.Arsenal.Visible, "arsenal opens")
+		local card = root.WeaponBar.Arsenal.Grid:FindFirstChild("Card_BonkBat")
+		Client.click(card)
+		Sim.advance(0.4)
+		local tool = Client.player.Character:FindFirstChildOfClass("Tool")
+		expect(ctx, tool and tool:GetAttribute("WeaponId") == "BonkBat", "arsenal card equips")
+		Client.click(card)
+		Sim.advance(0.4)
+		tool = Client.player.Character:FindFirstChildOfClass("Tool")
+		expect(ctx, tool and tool:GetAttribute("WeaponId") == "BonkBat", "clicking the equipped card keeps it equipped")
+		Client.gamepadButton(K.ButtonB)
+		Sim.advance(0.3)
+		expect(ctx, not root.WeaponBar.Arsenal.Visible, "B closes arsenal")
+	end)
+	step(ctx, "abilities: keys + gamepad + cooldown", function()
+		Client.log = Client.log
+		local before = #Client.remoteLog
+		Client.key(K.Q)
+		Client.gamepadButton(K.ButtonY)
+		Sim.advance(0.3)
+		local used = 0
+		for i = before + 1, #Client.remoteLog do
+			if Client.remoteLog[i][1] == "UseAbility" then
+				used += 1
+			end
+		end
+		expect(ctx, used == 2, "Q and gamepad Y both fire UseAbility (got " .. used .. ")")
+		-- server puts slot 1 on cooldown
+		Client.fire("AbilityState", { slots = { "Heal", "Shockwave", "Nuke" }, levels = { 1, 1, 1 }, ready = { 1790000000 + Sim.now() + 10, 0, 0 }, nukeCharge = 20, nukeNeed = 20 })
+		Sim.advance(0.5)
+		local cd = Client.find(root.MatchHUD.Abilities.Slot1, function(d)
+			return d:IsA("TextLabel") and d.Text ~= "" and tonumber(d.Text) ~= nil
+		end)
+		expect(ctx, cd ~= nil, "cooldown seconds shown")
+	end)
+	step(ctx, "player damage + death + respawn", function()
+		local hum = Client.player.Character:FindFirstChildOfClass("Humanoid")
+		hum.Health = 10
+		Sim.advance(0.5)
+		hum.Health = 0
+		Sim.fireEvent(hum, "Died")
+		Sim.advance(1.2)
+		local status = Client.find(root.MatchHUD.Vitals, function(d)
+			return d:IsA("TextLabel") and string.find(d.Text, "BACK IN", 1, true) ~= nil
+		end)
+		expect(ctx, status ~= nil and status.Visible, "respawn countdown shown")
+		Client.spawnCharacter()
+		Sim.advance(1)
+		expect(ctx, not status.Visible, "countdown hidden after respawn")
+	end)
+	step(ctx, "solo run hides the squad list", function()
+		server.match.members = { server.match.members[1] }
+		server.pushMatch()
+		Sim.advance(0.5)
+		expect(ctx, not root.MatchHUD.Squad.Visible, "squad list hidden when solo")
+	end)
+	step(ctx, "game over -> lobby button", function()
+		server.match.state = "Over"
+		server.pushMatch()
+		server.gameOver(false)
+		Sim.advance(5)
+		expect(ctx, root.GameOverPanel.Visible, "game over shows")
+		Client.click(root.Backdrop)
+		Sim.advance(0.5)
+		expect(ctx, root.GameOverPanel.Visible, "game over can't be dismissed by the backdrop")
+		clickText(ctx, "LOBBY", root.GameOverPanel)
+		Sim.advance(1)
+		expect(ctx, not root.MatchHUD.Visible and root.LobbyHUD.Visible, "back in the lobby")
+	end)
+end
+
 function Scenarios.run(name, ctx)
 	local fn = list[name]
 	assert(fn, "unknown scenario " .. tostring(name))

@@ -763,6 +763,8 @@ local function makeCharacter(player)
 	torso.Name = "UpperTorso"
 	torso.Parent = char
 	local hum = new("Humanoid")
+	hum.MaxHealth = 100
+	hum.Health = 100
 	hum.Parent = char
 	local animator = new("Animator")
 	animator.Parent = hum

@@ -22,6 +22,7 @@ local ORDER = {
 	"SettingsUI",
 	"LobbyUI",
 	"MatchUI",
+	"WeaponBar",
 	"Celebrations",
 	"AudioController",
 	"Cinematics",

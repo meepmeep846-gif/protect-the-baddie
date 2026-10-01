@@ -311,6 +311,7 @@ local function finish()
 	pcall(function()
 		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, true)
 		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, false) -- WeaponBar owns the hotbar
+		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Health, false) -- the HUD shows your health
 	end)
 	local c = getControls()
 	if c then
@@ -600,6 +601,7 @@ function Cinematics.start()
 		pcall(function()
 			StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, true)
 			StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, false) -- WeaponBar owns the hotbar
+		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Health, false) -- the HUD shows your health
 		end)
 		player:SetAttribute("PTB_IntroDone", true)
 		return
