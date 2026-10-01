@@ -164,13 +164,14 @@ local function buildTile(parent, id)
 	UIKit.corner(card, T.Radius.L)
 	local stroke = UIKit.stroke(card, 3, T.Ink, true)
 	UIKit.shade(card, 0.12)
-	local well = create("Frame", { BackgroundColor3 = Color3.new(1, 1, 1), Position = UDim2.fromOffset(6, 6), Size = UDim2.new(1, -12, 0, 82), ZIndex = 2, Parent = card })
+	local well = create("Frame", { BackgroundColor3 = Color3.new(1, 1, 1), Position = UDim2.fromOffset(6, 6), Size = UDim2.new(1, -12, 0, 74), ZIndex = 2, Parent = card })
 	UIKit.corner(well, T.Radius.M)
 	create("UIGradient", { Rotation = 90, Color = ColorSequence.new(def.Color:Lerp(T.Raised, 0.35), def.Color:Lerp(T.Base, 0.55)), Parent = well })
 	local vp = create("ViewportFrame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Ambient = Color3.fromRGB(190, 180, 210), LightColor = Color3.new(1, 1, 1), LightDirection = Vector3.new(-0.6, -1, -0.4), ZIndex = 3, Parent = well })
 	local dim = create("Frame", { BackgroundColor3 = T.Ink, BackgroundTransparency = 0.45, Size = UDim2.fromScale(1, 1), ZIndex = 4, Parent = well })
 	UIKit.corner(dim, T.Radius.M)
-	UIKit.label(card, def.Name, { style = "heading", size = UDim2.new(1, -10, 0, 18), pos = UDim2.fromOffset(5, 94), max = 15, z = 2 })
+	-- two lines for long names: shrinking them to fit one line made them unreadable on phones
+	UIKit.label(card, def.Name, { style = "heading", size = UDim2.new(1, -10, 0, 32), pos = UDim2.fromOffset(5, 82), max = 15, z = 2, wrap = true })
 	local chip = UIKit.chip(card, "coin", "", { size = UDim2.new(1, -16, 0, 26), pos = UDim2.new(0.5, 0, 1, -32), anchor = Vector2.new(0.5, 0), font = T.Font.Display, max = 16, z = 3, alignX = "Center" })
 	chip.Name = "Price"
 	local levelTag = UIKit.chip(card, nil, "", { size = UDim2.new(1, -16, 0, 26), pos = UDim2.new(0.5, 0, 1, -32), anchor = Vector2.new(0.5, 0), font = T.Font.Display, max = 16, z = 3 })
@@ -203,7 +204,7 @@ local function buildTile(parent, id)
 end
 
 local function statBar(parent, y, label, color)
-	UIKit.label(parent, label, { style = "micro", size = UDim2.fromOffset(110, 16), pos = UDim2.fromOffset(0, y), alignX = "Left", max = 14 })
+	UIKit.label(parent, label, { style = "micro", size = UDim2.fromOffset(140, 17), pos = UDim2.fromOffset(0, y), alignX = "Left", max = 16 })
 	local value = UIKit.label(parent, "", { style = "number", font = T.Font.Display, size = UDim2.fromOffset(120, 18), pos = UDim2.new(1, 0, 0, y - 1), anchor = Vector2.new(1, 0), alignX = "Right", max = 16, color = color })
 	local bar = UIKit.bar(parent, { pos = UDim2.fromOffset(0, y + 18), size = UDim2.new(1, 0, 0, 12), color = color, radius = 6, strokeSize = 2, maxText = 1 })
 	bar.label.Visible = false

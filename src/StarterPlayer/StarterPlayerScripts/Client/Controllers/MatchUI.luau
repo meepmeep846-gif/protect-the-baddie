@@ -354,7 +354,7 @@ local function buildVitals()
 	local badge = create("Frame", { BackgroundColor3 = T.Base, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 7, 0.5, 0), Size = UDim2.fromOffset(40, 40), ZIndex = 2, Parent = card })
 	UIKit.corner(badge, "full")
 	vitals.icon = UIKit.icon(badge, "heart", UDim2.fromScale(0.7, 0.7), UDim2.fromScale(0.5, 0.54), { anchor = Vector2.new(0.5, 0.5), z = 3, color = T.Danger })
-	UIKit.label(card, "YOU", { style = "hud", font = T.Font.Display, size = UDim2.fromOffset(60, 16), pos = UDim2.fromOffset(56, 6), alignX = "Left", max = 14, z = 2, stroke = 1.5, color = T.TextMuted })
+	UIKit.label(card, "YOU", { style = "hud", font = T.Font.Display, size = UDim2.fromOffset(60, 19), pos = UDim2.fromOffset(56, 4), alignX = "Left", max = 17, z = 2, stroke = 1.5, color = T.TextMuted })
 	vitals.bar = UIKit.bar(card, { pos = UDim2.fromOffset(56, 24), size = UDim2.new(1, -66, 0, 22), color = T.Success, radius = 11, strokeSize = 2, maxText = 16, z = 2 })
 	vitals.status = UIKit.label(card, "", { style = "hud", font = T.Font.Display, size = UDim2.new(1, -66, 0, 22), pos = UDim2.fromOffset(56, 24), alignX = "Left", color = T.Danger, max = 18, z = 4, visible = false })
 end

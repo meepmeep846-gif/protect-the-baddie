@@ -555,10 +555,10 @@ local function buildDaily()
 		local icon = UIKit.icon(cell, if i == n then "crown" else "gift", 38, UDim2.new(0.5, 0, 0, 30), { anchor = Vector2.new(0.5, 0), z = 2 })
 		local check = UIKit.icon(cell, "check", 40, UDim2.new(0.5, 0, 0, 30), { anchor = Vector2.new(0.5, 0), z = 3, color = T.Success })
 		check.Visible = false
-		UIKit.label(cell, Util.short(amount), { style = "display", size = UDim2.new(1, -8, 0, 20), pos = UDim2.new(0, 4, 1, -46), color = T.Coin, max = 17, z = 2 })
+		UIKit.label(cell, Util.short(amount), { style = "display", size = UDim2.new(1, -8, 0, 20), pos = UDim2.new(0, 4, 1, -52), color = T.Coin, max = 17, z = 2 })
 		local gems = Config.Daily.Gems[i] or 0
 		if gems > 0 then
-			UIKit.chip(cell, "gem", `+{gems}`, { size = UDim2.new(1, -12, 0, 20), pos = UDim2.new(0.5, 0, 1, -22), anchor = Vector2.new(0.5, 0), color = T.Gem, max = 13, z = 3 })
+			UIKit.chip(cell, "gem", `+{gems}`, { size = UDim2.new(1, -10, 0, 25), pos = UDim2.new(0.5, 0, 1, -28), anchor = Vector2.new(0.5, 0), color = T.Gem, font = T.Font.Display, max = 17, z = 3, alignX = "Center" })
 		end
 		daily.cells[i] = { frame = cell, stroke = stroke, check = check, icon = icon }
 	end
@@ -987,7 +987,7 @@ local function buildProfile(parent)
 	UIKit.tooltip(reb, "Rebirths")
 	UIKit.label(card, player.DisplayName, { style = "heading", size = UDim2.new(1, -100, 0, 24), pos = UDim2.fromOffset(88, 8), alignX = "Left", max = 21, z = 2 })
 	profile.rank = UIKit.label(card, "ROOKIE", { style = "display", size = UDim2.new(1, -100, 0, 18), pos = UDim2.fromOffset(88, 33), alignX = "Left", max = 16, z = 2, stroke = 2 })
-	profile.xp = UIKit.bar(card, { pos = UDim2.fromOffset(88, 56), size = UDim2.new(1, -100, 0, 18), color = T.XP, radius = 9, strokeSize = 2, maxText = 13, z = 2 })
+	profile.xp = UIKit.bar(card, { pos = UDim2.fromOffset(88, 55), size = UDim2.new(1, -100, 0, 20), color = T.XP, radius = 10, strokeSize = 2, maxText = 16, z = 2 })
 	return card
 end
 

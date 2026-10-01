@@ -40,6 +40,9 @@ function Layout.check(blocks, screenGui, opts)
 	opts = opts or {}
 	local problems = {}
 	local sx1, sy1, sx2, sy2 = rectOf(screenGui)
+	if opts.bounds then
+		sx1, sy1, sx2, sy2 = table.unpack(opts.bounds)
+	end
 	local tol = opts.tolerance or 2
 	for _, b in blocks do
 		local x1, y1, x2, y2 = rectOf(b)
@@ -78,6 +81,45 @@ function Layout.blocksOf(containers)
 			end
 		end
 	end
+	return out
+end
+
+-- estimated on-screen text size (px) of every visible text object under `root`, the same way
+-- the renderer sizes text: TextScaled fits the box (capped by UITextSizeConstraint), otherwise
+-- TextSize; both scaled by the UI scale.
+local EM = { LuckiestGuy = 0.53, BuilderSans = 0.53, BuilderSansBold = 0.53, BuilderSansExtraBold = 0.53 }
+local function stripRich(t)
+	return (string.gsub(t, "<[^>]+>", ""))
+end
+function Layout.textSizes(root)
+	local out = {}
+	for _, d in root:GetDescendants() do
+		if (d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox")) and Sim.isRendered(d) then
+			local text = stripRich(d.Text or "")
+			if text ~= "" and (d.TextTransparency or 0) < 0.9 then
+				local _, size, k = Sim.rect(d)
+				if size.X > 1 and size.Y > 1 then
+					local px
+					if d.TextScaled then
+						local tsc = d:FindFirstChildOfClass("UITextSizeConstraint")
+						local maxPx = (if tsc then tsc.MaxTextSize else 100) * (k or 1)
+						local em = EM[d.Font and d.Font.Name or ""] or 0.58
+						local best = 1
+						for lines = 1, if d.TextWrapped then 4 else 1 do
+							best = math.max(best, math.min(size.Y / (lines * 1.12), (size.X * lines) / (#text * em)))
+						end
+						px = math.min(best, maxPx)
+					else
+						px = (d.TextSize or 14) * (k or 1)
+					end
+					table.insert(out, { inst = d, px = px, text = text })
+				end
+			end
+		end
+	end
+	table.sort(out, function(a, b)
+		return a.px < b.px
+	end)
 	return out
 end
 

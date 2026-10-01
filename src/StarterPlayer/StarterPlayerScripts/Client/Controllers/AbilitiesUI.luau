@@ -229,7 +229,8 @@ local function buildTile(parent, id)
 	local dim = create("Frame", { Name = "Dim", BackgroundColor3 = T.Ink, BackgroundTransparency = 0.4, Size = UDim2.fromScale(1, 1), ZIndex = 4, Parent = well })
 	UIKit.corner(dim, "full")
 	local lock = UIKit.icon(well, "lock", 26, UDim2.new(1, 4, 1, 4), { anchor = Vector2.new(1, 1), z = 5 })
-	UIKit.label(card, def.Name, { style = "heading", size = UDim2.new(1, -10, 0, 18), pos = UDim2.fromOffset(5, 68), max = 15, z = 2 })
+	-- two lines for long names: shrinking them to fit one line made them unreadable on phones
+	UIKit.label(card, def.Name, { style = "heading", size = UDim2.new(1, -10, 0, 30), pos = UDim2.fromOffset(5, 66), max = 15, z = 2, wrap = true })
 	local chip = UIKit.chip(card, "coin", "", { size = UDim2.new(1, -16, 0, 24), pos = UDim2.new(0.5, 0, 1, -30), anchor = Vector2.new(0.5, 0), font = T.Font.Display, max = 15, z = 3, alignX = "Center" })
 	chip.Name = "Price"
 	local tag = UIKit.chip(card, nil, "", { size = UDim2.new(1, -16, 0, 24), pos = UDim2.new(0.5, 0, 1, -30), anchor = Vector2.new(0.5, 0), font = T.Font.Display, max = 15, z = 3 })
@@ -314,7 +315,7 @@ local function buildDetail(parent)
 	for i = 1, MAX_STATS do
 		local row = create("Frame", { Name = "Stat" .. i, BackgroundColor3 = T.Base, LayoutOrder = i, Size = UDim2.new(1, 0, 0, 24), Parent = statBox })
 		UIKit.corner(row, T.Radius.S)
-		local name = UIKit.label(row, "", { style = "micro", size = UDim2.new(0.5, 0, 1, -6), pos = UDim2.fromOffset(10, 3), alignX = "Left", max = 13, color = T.TextMuted })
+		local name = UIKit.label(row, "", { style = "micro", size = UDim2.new(0.5, 0, 1, -4), pos = UDim2.fromOffset(10, 2), alignX = "Left", max = 16, color = T.TextMuted })
 		local value = UIKit.label(row, "", { style = "number", font = T.Font.BodyHeavy, size = UDim2.new(0.5, -10, 1, -4), pos = UDim2.new(1, -10, 0, 2), anchor = Vector2.new(1, 0), alignX = "Right", max = 16, rich = true })
 		detail.stats[i] = { row = row, name = name, value = value }
 	end
@@ -327,7 +328,7 @@ local function buildDetail(parent)
 		detail.pipFrames[i] = pip
 	end
 	-- equip row: put this ability on Q / E / R
-	detail.equipLabel = UIKit.label(card, "EQUIP TO SLOT", { style = "micro", size = UDim2.new(1, 0, 0, 16), pos = UDim2.fromOffset(0, 322), alignX = "Left", max = 13, color = T.TextMuted })
+	detail.equipLabel = UIKit.label(card, "EQUIP TO SLOT", { style = "micro", size = UDim2.new(1, 0, 0, 18), pos = UDim2.fromOffset(0, 320), alignX = "Left", max = 16, color = T.TextMuted })
 	local equipRow = create("Frame", { Name = "Equip", BackgroundTransparency = 1, Position = UDim2.fromOffset(0, 342), Size = UDim2.new(1, 0, 0, 50), Parent = card })
 	UIKit.list(equipRow, { horizontal = true, gap = 8 })
 	detail.equip = {}
@@ -443,7 +444,7 @@ local function renderDetail()
 		b:SetSelected(slot == s)
 		b:SetTooltip(if here then `Now: {here.Name}` else "Empty slot")
 	end
-	detail.equipLabel.Text = if owned and not slot then "EQUIP TO SLOT  (swaps with what's there)" elseif slot then "EQUIPPED  (move it to another slot)" else "EQUIP TO SLOT"
+	detail.equipLabel.Text = if slot then "MOVE TO ANOTHER SLOT" else "EQUIP TO SLOT"
 	local text, btnColor, icon, enabled, reason, onClick = abilityAction(id)
 	detail.button:SetText(text):SetIcon(icon):SetColor(btnColor):SetEnabled(enabled, reason)
 	detail.onClick = onClick

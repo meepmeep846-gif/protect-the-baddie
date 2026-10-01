@@ -310,7 +310,9 @@ local function layoutSweep(ctx, label, containersFn)
 		local blocks = Layout.blocksOf(containersFn())
 		local problems = Layout.check(blocks, screenGui)
 		for _, panel in openPanels(Client) do
-			for _, p in Layout.check({ panel }, screenGui) do
+			-- on phones panels may use the strip under Roblox's top bar (but not its button corner)
+			local bounds = if res.touch then { 0, 0, res.w, res.h } else nil
+			for _, p in Layout.check({ panel }, screenGui, { bounds = bounds }) do
 				table.insert(problems, p)
 			end
 		end
@@ -1174,6 +1176,64 @@ list.leaks = function(ctx)
 		local c1, i1 = Sim.connectionCount(), Sim.instanceCount()
 		print(string.format("  after cycle 1: %d conns %d instances; after cycle 3: %d conns %d instances", c0, i0, c1, i1))
 		expect(ctx, c1 <= c0, `connections grew over 2 match cycles: {c0} -> {c1} ({diff(by0, Sim.connectionsByName())})`)
+	end)
+end
+
+-- smallest text on screen for every menu + HUD at the smallest supported screens
+list.readability = function(ctx)
+	local Sim, Client = ctx.Sim, ctx.Client
+	local server = enterLobby(ctx)
+	local root = ui(Client).Root
+	local hud = root.LobbyHUD
+	local FLOOR = tonumber(os.getenv and os.getenv("UISIM_TEXT_FLOOR") or "") or 9
+	local screens = {
+		{ name = "phone 16:9", w = 667, h = 375, touch = true },
+		{ name = "phone 19.5:9", w = 844, h = 390, touch = true },
+		{ name = "720p", w = 1280, h = 720 },
+	}
+	local function report(label, scope)
+		for _, res in screens do
+			Client.setInput(if res.touch then "Touch" else "Mouse")
+			Sim.setViewport(res.w, res.h)
+			Sim.advance(0.4)
+			local sizes = Layout.textSizes(scope())
+			local small = {}
+			for _, t in sizes do
+				if t.px < FLOOR then
+					table.insert(small, t)
+				end
+			end
+			print(string.format("  text %-18s %-13s min %4.1fpx  under %dpx: %d", label, res.name, if sizes[1] then sizes[1].px else 0, FLOOR, #small))
+			if res.name == "phone 19.5:9" then
+				shot(ctx, "phone_" .. string.gsub(string.lower(label), " ", "_"))
+			end
+			for i = 1, math.min(#small, tonumber(os.getenv and os.getenv("UISIM_TEXT_LIST") or "") or 6) do
+				local t = small[i]
+				print(string.format("      %4.1fpx  %-28s %q", t.px, t.inst:GetFullName():gsub("^.-Root%.", ""):sub(1, 60), t.text:sub(1, 40)))
+			end
+		end
+		Client.setInput("Mouse")
+		Sim.setViewport(1920, 1080)
+		Sim.advance(0.3)
+	end
+	report("lobby hud", function()
+		return hud
+	end)
+	for _, k in { "Shop", "Powers", "Crates", "Rebirth", "Awards", "Outfits", "Quests", "Daily" } do
+		Client.click(hud.Stations[k])
+		Sim.advance(1)
+		local open = Scenarios.openPanels(Client)[1]
+		if open then
+			report(k, function()
+				return open
+			end)
+		end
+		Client.key(Sim.EnumProxy.KeyCode.Escape)
+		Sim.advance(0.6)
+	end
+	matchScene(ctx, server)
+	report("match hud", function()
+		return root.MatchHUD
 	end)
 end
 

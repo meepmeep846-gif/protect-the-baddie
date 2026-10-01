@@ -421,6 +421,7 @@ end
 -- screen, scaling, input mode
 ----------------------------------------------------------------------
 local DESIGN_W, DESIGN_H = 1280, 720
+local TOPBAR_BUTTONS_PX = 124 -- Roblox's menu + chat buttons at the top-left (screen px)
 local COMPACT_W, COMPACT_H = 1100, 560
 
 local inputMode = "Mouse"
@@ -1912,6 +1913,12 @@ local function ensureBackdrop()
 		ZIndex = Theme.Layer.Backdrop,
 		Parent = r,
 	})
+	-- on phones panels reach up under the top bar, so the dim does too
+	UIKit.onLayout(function()
+		local extra = if compact then UIKit.topInset() else 0
+		backdrop.Position = UDim2.fromOffset(0, -extra)
+		backdrop.Size = UDim2.new(1, 0, 1, extra)
+	end)
 	backdrop.Activated:Connect(function()
 		local top = topPanel()
 		local p = top and panels[top]
@@ -2142,9 +2149,28 @@ function UIKit.panel(name, title, size, props)
 	-- shrink to fit small canvases (phones, tiny windows)
 	UIKit.onLayout(function()
 		local canvas = UIKit.canvas()
-		local w = size.X.Offset + 24
-		local h = size.Y.Offset + Theme.Depth.Panel + 24
-		fit.Scale = math.min(1, (canvas.X - 16) / w, (canvas.Y - 12) / h)
+		if compact then
+			-- phones: height is what limits text size, so use the strip under Roblox's top bar
+			-- as well and drop most of the margin (the backdrop still frames the panel)
+			local extra = UIKit.topInset()
+			local w = size.X.Offset + 8
+			local h = size.Y.Offset + Theme.Depth.Panel + 6
+			-- smaller panels (daily, codes, dialogs) may grow a little: bigger text on small screens
+			local f = math.min(1.3, (canvas.X - 8) / w, (canvas.Y + extra) / h)
+			-- ...but never slide the header under Roblox's own top-left buttons
+			local leftPx = (canvas.X - w * f) / 2 * uiScale.Scale
+			if leftPx < TOPBAR_BUTTONS_PX then
+				extra = 0
+				f = math.min(1.3, (canvas.X - 8) / w, (canvas.Y - 4) / h)
+			end
+			fit.Scale = f
+			holder.Position = UDim2.new(0.5, 0, 0.5, -extra / 2)
+		else
+			local w = size.X.Offset + 24
+			local h = size.Y.Offset + Theme.Depth.Panel + 24
+			fit.Scale = math.min(1, (canvas.X - 16) / w, (canvas.Y - 12) / h)
+			holder.Position = UDim2.fromScale(0.5, 0.5)
+		end
 	end)
 	panels[holder] = panel
 	return holder, content, panel

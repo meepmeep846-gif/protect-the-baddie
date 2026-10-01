@@ -68,9 +68,9 @@ local function buildRow(parent, track)
 		local holder = create("Frame", { BackgroundTransparency = 1, Size = UDim2.fromOffset(20, 20), LayoutOrder = k, Parent = stars })
 		starFrames[k] = holder
 	end
-	local bar = UIKit.bar(row, { pos = UDim2.fromOffset(74, 38), size = UDim2.new(0.62, -74, 0, 22), color = T.Info, radius = 9, maxText = 14, strokeSize = 2, z = 2 })
+	local bar = UIKit.bar(row, { pos = UDim2.fromOffset(74, 38), size = UDim2.new(0.62, -74, 0, 22), color = T.Info, radius = 9, maxText = 17, strokeSize = 2, z = 2 })
 	local reward = UIKit.chip(row, "gem", "", { name = "Reward", size = UDim2.fromOffset(76, 28), pos = UDim2.new(0.62, 10, 0, 8), font = T.Font.Display, max = 16, color = T.Gem, bg = T.Base, alignX = "Left" })
-	local titleTag = UIKit.label(row, "", { style = "micro", size = UDim2.new(0.38, -150, 0, 30), pos = UDim2.new(0.62, 10, 0, 38), alignX = "Left", max = 13, color = T.Accent.Yellow, wrap = true, z = 2 })
+	local titleTag = UIKit.label(row, "", { style = "micro", size = UDim2.new(0.38, -150, 0, 30), pos = UDim2.new(0.62, 10, 0, 38), alignX = "Left", max = 15, color = T.Accent.Yellow, wrap = true, z = 2 })
 	local claim = UIKit.Button(row, "CLAIM", {
 		name = "Claim",
 		color = "Green",

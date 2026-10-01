@@ -189,7 +189,7 @@ local function buildPreview(card)
 	})
 	UIKit.corner(vp, T.Radius.L)
 	create("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(255, 200, 235), Color3.fromRGB(150, 120, 220)), Rotation = 90, Parent = vp })
-	UIKit.label(vp, "DRAG TO SPIN", { style = "micro", font = T.Font.Display, size = UDim2.new(1, 0, 0, 16), pos = UDim2.new(0, 0, 1, -22), max = 13, z = 3, color = T.Ink, stroke = 0 })
+	UIKit.label(vp, "DRAG TO SPIN", { style = "micro", font = T.Font.Display, size = UDim2.new(1, 0, 0, 19), pos = UDim2.new(0, 0, 1, -24), max = 16, z = 3, color = T.Ink, stroke = 0 })
 	local world = Instance.new("WorldModel")
 	world.Parent = vp
 	local model = BaddieModel.build(1, selected)

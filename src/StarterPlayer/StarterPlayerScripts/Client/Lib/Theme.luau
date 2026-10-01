@@ -74,8 +74,8 @@ Theme.Type = {
 	H3 = 24, -- card titles
 	Label = 20, -- button + tab labels, names
 	Body = 18, -- descriptions
-	Small = 15, -- secondary info, stat lines
-	Micro = 13, -- tiny tags, key hints
+	Small = 16, -- secondary info, stat lines
+	Micro = 14, -- tiny tags, key hints
 }
 
 ----------------------------------------------------------------------
