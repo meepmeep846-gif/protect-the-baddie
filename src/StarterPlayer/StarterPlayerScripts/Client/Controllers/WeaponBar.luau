@@ -277,9 +277,9 @@ local function refreshSlots()
 		nameLabel.Text = string.upper(displayName(equippedId))
 		nameLabel.TextColor3 = if isEvolved(equippedId) then T.Accent.Pink else T.Text
 		levelLabel.Text = if isEvolved(equippedId) then "EVOLVED" else `LV {levelOf(equippedId)}`
-		nameLabel.Parent.Visible = true
+		nameLabel.Parent.Visible = not (arsenal and arsenal.Visible)
 	else
-		nameLabel.Parent.Visible = #tools > 0
+		nameLabel.Parent.Visible = #tools > 0 and not (arsenal and arsenal.Visible)
 		nameLabel.Text = if #tools > 0 then "PICK A WEAPON" else ""
 		nameLabel.TextColor3 = T.TextMuted
 		levelLabel.Text = if UIKit.inputMode() == "Gamepad" then "L1 / R1" elseif UIKit.inputMode() == "Mouse" then "1 - 9" else "TAP"
@@ -366,7 +366,7 @@ local function buildArsenal()
 		Name = "Arsenal",
 		AnchorPoint = Vector2.new(0.5, 1),
 		Position = UDim2.new(0.5, 0, 1, -128),
-		Size = UDim2.fromOffset(640, 420),
+		Size = UDim2.fromOffset(640, 410),
 		BackgroundColor3 = T.Surface,
 		Visible = false,
 		ZIndex = T.Layer.HudOverlay + 10,
@@ -408,6 +408,10 @@ function WeaponBar.setArsenal(on)
 		return
 	end
 	arsenal.Visible = on
+	-- the arsenal marks what's equipped itself; the name row would just peek out underneath
+	if nameLabel.Text ~= "" then
+		nameLabel.Parent.Visible = not on
+	end
 	if on then
 		refreshArsenal()
 		UIKit.punch(arsenal, 1.04, 0.25)

@@ -35,7 +35,11 @@ if not ok then
 	print("SCENARIO CRASHED: " .. tostring(err))
 end
 
-local errors = Sim.errors()
+local errors = table.clone(Sim.errors())
+if not ok then
+	-- a crashed scenario is a failure, and must show up in the summary line
+	table.insert(errors, 1, "SCENARIO CRASHED: " .. tostring(err))
+end
 local warnings = Sim.warnings()
 print(string.format("\n== %d error(s), %d warning(s) ==", #errors, #warnings))
 for i, e in errors do
