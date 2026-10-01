@@ -632,8 +632,10 @@ local function pierDeck(model, o, deg, radius, length, rampSide)
 	end
 	-- string lights along the inner edge
 	K.beam(model, "StringLights", (cf * CFrame.new(-length / 2, h + 4.2, 4.6)).Position, (cf * CFrame.new(length / 2, h + 4.2, 4.6)).Position, 0.18, C.Yellow, NEON, { canCollide = false, shadow = false })
-	local edge = center + tan * (rampSide * (length / 2 + 0.5)) + V(0, h, 0)
-	K.ramp(model, "Ramp", edge, tan * rampSide, 13, 6, plank, Enum.Material.WoodPlanks)
+	-- the ramp swings ~20 deg in toward the arena: you come down facing the action, and it
+	-- doesn't pinch the strip along the wall shut
+	local edge = center + tan * (rampSide * (length / 2 + 0.5)) - out * 1 + V(0, h, 0)
+	K.ramp(model, "Ramp", edge, (tan * rampSide - out * 0.36).Unit, 13, 6, plank, Enum.Material.WoodPlanks)
 	local padPos = center - out * 8 - tan * (rampSide * length * 0.25)
 	local pad = K.part(model, "BouncePad", V(0.6, 5, 5), CFrame.new(padPos + V(0, 0.3, 0)) * K.ROT_UP, C.Cyan, NEON, { shape = K.CYL })
 	pad:SetAttribute("BouncePower", 78)
@@ -752,6 +754,28 @@ local function beachDress(model, o, L)
 	K.ball(model, "BeachBall", 2, court + cdir * 4 + V(0, 1, 0), C.Pink, Enum.Material.SmoothPlastic, { canCollide = false })
 	for _, s in { -1, 1 } do
 		strip(model, "CourtLine", court + ctan * (s * 8) - cdir * 9, court + ctan * (s * 8) + cdir * 9, 0.3, rgb(255, 255, 255), Enum.Material.SmoothPlastic, 0.08)
+	end
+	-- the PARTY: a beach DJ booth with a light-up dance floor (the client flashes the tiles)
+	local dj = P(o, 243, 83)
+	local djcf = CFrame.lookAt(dj, V(o.X, dj.Y, o.Z))
+	K.part(model, "DJStage", V(14, 1.2, 7), djcf * CFrame.new(0, 0.6, 1), rgb(160, 115, 75), Enum.Material.WoodPlanks)
+	K.part(model, "DJDesk", V(8, 3, 2), djcf * CFrame.new(0, 2.7, 0.5), rgb(30, 28, 36), Enum.Material.SmoothPlastic)
+	K.part(model, "DJDeskGlow", V(8.2, 0.3, 2.2), djcf * CFrame.new(0, 4.25, 0.5), C.Cyan, NEON, { canCollide = false, shadow = false })
+	for _, x in { -5.6, 5.6 } do
+		speakerStack(model, (djcf * CFrame.new(x, 1.2, 2)).Position, math.rad(90 - 243), if x > 0 then C.Pink else C.Cyan, 2)
+	end
+	local djSign = K.part(model, "DJSign", V(12, 2.6, 0.4), djcf * CFrame.new(0, 10.6, 3.6), C.Dark, Enum.Material.SmoothPlastic, { canCollide = false })
+	K.part(model, "DJSignGlow", V(12.8, 3.4, 0.2), djcf * CFrame.new(0, 10.6, 3.85), C.Pink, NEON, { canCollide = false, shadow = false })
+	K.textLabel(K.surfaceGui(djSign, Enum.NormalId.Front, 30), "BEACH PARTY", UDim2.fromScale(0.94, 0.86), UDim2.fromScale(0.03, 0.07), C.Yellow, Enum.Font.LuckiestGuy)
+	for _, x in { -6, 6 } do
+		K.part(model, "DJSignPost", V(0.5, 9.4, 0.5), djcf * CFrame.new(x, 4.7, 3.8), rgb(120, 85, 55), Enum.Material.Wood, { canCollide = false })
+	end
+	for x = -1, 1 do
+		for z = 1, 3 do
+			local t = K.part(model, "DanceTile", V(3.8, 0.1, 3.8), djcf * CFrame.new(x * 4, 0.12, -2.5 - z * 4), if (x + z) % 2 == 0 then C.Pink else C.Cyan, NEON, { canCollide = false, shadow = false })
+			t:SetAttribute("Phase", (x * 3 + z * 5) % 7)
+			K.tag(t, "DanceTile")
+		end
 	end
 	-- sandcastles + surfboards on the south-west dunes
 	sandcastle(model, P(o, 200, 76))
@@ -1003,6 +1027,17 @@ local function mallDress(model, o, L)
 			s += 1
 			shopFront(model, o, G + off, MALL_STORES[s])
 			upperSign(model, o, G + off, MALL_STORES[(s + 3) % #MALL_STORES + 1])
+		end
+	end
+	-- a food court on the mezzanine: cafe tables + umbrellas between the shops
+	for k, deg in { 22, 68, 158, 202, 248, 292, 338 } do
+		local tp = P(o, deg, MEZZ_IN + 5, MEZZ_H)
+		K.part(model, "CafeTable", V(0.3, 3.2, 3.2), CFrame.new(tp + V(0, 2.5, 0)) * K.ROT_UP, rgb(250, 245, 250), Enum.Material.Marble, { shape = K.CYL, canCollide = false })
+		K.part(model, "CafeLeg", V(0.3, 2.4, 0.3), CFrame.new(tp + V(0, 1.2, 0)), rgb(220, 200, 150), Enum.Material.Metal, { canCollide = false })
+		K.part(model, "CafeUmbrella", V(0.25, 5.6, 5.6), CFrame.new(tp + V(0, 6.2, 0)) * K.ROT_UP, MALL_STORES[k % #MALL_STORES + 1][2], Enum.Material.Fabric, { shape = K.CYL, canCollide = false })
+		K.part(model, "CafePole", V(0.2, 4, 0.2), CFrame.new(tp + V(0, 4.2, 0)), rgb(240, 240, 240), Enum.Material.Metal, { canCollide = false, shadow = false })
+		for _, s2 in { -1, 1 } do
+			K.part(model, "CafeChair", V(1.2, 1.6, 1.2), CFrame.new(P(o, deg + s2 * 2.4, MEZZ_IN + 5, MEZZ_H + 0.8)), rgb(240, 215, 230), Enum.Material.SmoothPlastic, { canCollide = false })
 		end
 	end
 	-- easter egg: a velvet-rope VIP corner up on the mezzanine
@@ -1386,6 +1421,28 @@ local function mesa(model, o, G, k)
 	pad:SetAttribute("BouncePower", 86)
 	K.tag(pad, "Bounce")
 	K.part(model, "BounceRing", V(0.5, 6.4, 6.4), CFrame.new(padPos + V(0, 0.2, 0)) * K.ROT_UP, rgb(30, 25, 28), Enum.Material.Basalt, { shape = K.CYL, canCollide = false })
+	-- glowing crystal clusters on the plateau
+	for i, uv in { { 56, 22 }, { 22, 58 }, { 52, 40 } } do
+		local base = quadPoint(o, G, uv[1], uv[2], h)
+		local color = if (i + k) % 2 == 0 then rgb(255, 120, 200) else rgb(255, 170, 60)
+		for j = 0, 2 do
+			local tilt = CFrame.Angles(math.rad(-15 + j * 15), j * 2.1, math.rad(10 - j * 8))
+			K.part(model, "Crystal", V(1.1 + j * 0.3, 4 + j * 1.6, 1.1 + j * 0.3), CFrame.new(base + V(j - 1, 2 + j * 0.8, (j % 2) * 0.8)) * tilt, color, NEON, { canCollide = false, shadow = false, transparency = 0.15 })
+		end
+		if i == 1 then
+			K.light(K.part(model, "CrystalGlow", V(0.5, 0.5, 0.5), CFrame.new(base + V(0, 3, 0)), color, NEON, { canCollide = false, transparency = 1 }), color, 18, 1.2)
+		end
+	end
+	if k == 1 then
+		-- a dino nest (eggs the size of a player) on one mesa
+		local nest = quadPoint(o, G, 40, 46, h)
+		K.part(model, "Nest", V(1.2, 8, 8), CFrame.new(nest + V(0, 0.6, 0)) * K.ROT_UP, rgb(120, 90, 60), Enum.Material.Wood, { shape = K.CYL, canCollide = false })
+		for e = 0, 2 do
+			local a = e * 2.1
+			local egg = K.ball(model, "DinoEgg", 2.8, nest + V(math.cos(a) * 1.8, 2.3, math.sin(a) * 1.8), rgb(240, 228, 196), Enum.Material.SmoothPlastic, { canCollide = false })
+			K.ball(model, "EggSpot", 0.7, egg.CFrame.Position + V(math.cos(a) * 1.15, 0.5, math.sin(a) * 1.15), rgb(120, 170, 90), Enum.Material.SmoothPlastic, { canCollide = false, shadow = false })
+		end
+	end
 	-- decor on the plateau: a glowing lava pool, boulders, a crystal
 	local pool = quadPoint(o, G, 50, 50, h + 0.15)
 	K.part(model, "MesaLava", V(0.2, 9, 9), CFrame.new(pool) * K.ROT_UP, LAVA, NEON, { shape = K.CYL, canCollide = false, shadow = false })
