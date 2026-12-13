@@ -18,8 +18,12 @@ pub const OVERLAY_TRI_STRIDE: usize = 7;
 
 /// CPU-side geometry for one evaluated mesh, shared with the GPU cache by pointer identity.
 pub struct MeshGpuData {
+    /// Vertex data, TRI_STRIDE floats per vertex. Without `indices`, every three vertices form a
+    /// triangle; with `indices`, the vertices are shared and the indices list the triangles.
     pub tris: Vec<f32>,
     pub edges: Vec<f32>,
+    /// Triangle indices into `tris` (used by sculpt meshes, which change every frame).
+    pub indices: Option<Arc<Vec<u32>>>,
 }
 
 impl MeshGpuData {
@@ -46,7 +50,31 @@ impl MeshGpuData {
             let pb = mesh.positions[b as usize];
             edges.extend_from_slice(&[pa.x, pa.y, pa.z, pb.x, pb.y, pb.z, 1.0, 1.0, 1.0, 1.0]);
         }
-        Self { tris: data, edges }
+        Self {
+            tris: data,
+            edges,
+            indices: None,
+        }
+    }
+
+    /// Indexed geometry with shared smooth vertices: positions and normals per vertex.
+    pub fn indexed(positions: &[Vec3], normals: &[Vec3], indices: Arc<Vec<u32>>) -> Self {
+        let mut data = Vec::with_capacity(positions.len() * TRI_STRIDE);
+        for (p, n) in positions.iter().zip(normals) {
+            data.extend_from_slice(&[p.x, p.y, p.z, n.x, n.y, n.z, n.x, n.y, n.z]);
+        }
+        Self {
+            tris: data,
+            edges: Vec::new(),
+            indices: Some(indices),
+        }
+    }
+
+    pub fn triangle_count(&self) -> usize {
+        match &self.indices {
+            Some(i) => i.len() / 3,
+            None => self.tris.len() / (3 * TRI_STRIDE),
+        }
     }
 }
 
@@ -109,6 +137,9 @@ struct GpuMesh {
     tri_vao: glow::VertexArray,
     tri_vbo: glow::Buffer,
     tri_count: i32,
+    ibo: glow::Buffer,
+    idx_ptr: usize,
+    index_count: i32,
     edge_vao: glow::VertexArray,
     edge_vbo: glow::Buffer,
     edge_count: i32,
@@ -547,6 +578,8 @@ impl Renderer {
                     gl.enable_vertex_attrib_array(loc);
                     gl.vertex_attrib_pointer_f32(loc, 3, glow::FLOAT, false, s, off * 4);
                 }
+                let ibo = gl.create_buffer().unwrap();
+                gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ibo));
                 let edge_vao = gl.create_vertex_array().unwrap();
                 let edge_vbo = gl.create_buffer().unwrap();
                 self.setup_line_vao(gl, edge_vao, edge_vbo);
@@ -557,6 +590,9 @@ impl Renderer {
                         tri_vao,
                         tri_vbo,
                         tri_count: 0,
+                        ibo,
+                        idx_ptr: 0,
+                        index_count: 0,
                         edge_vao,
                         edge_vbo,
                         edge_count: 0,
@@ -567,7 +603,30 @@ impl Renderer {
             let m = self.cache.get_mut(&id).unwrap();
             gl.bind_vertex_array(None);
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(m.tri_vbo));
-            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, as_bytes(&data.tris), glow::STATIC_DRAW);
+            let usage = if data.indices.is_some() {
+                glow::DYNAMIC_DRAW
+            } else {
+                glow::STATIC_DRAW
+            };
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, as_bytes(&data.tris), usage);
+            match &data.indices {
+                Some(idx) => {
+                    let iptr = Arc::as_ptr(idx) as usize;
+                    if m.idx_ptr != iptr {
+                        gl.bind_vertex_array(Some(m.tri_vao));
+                        gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(m.ibo));
+                        gl.buffer_data_u8_slice(
+                            glow::ELEMENT_ARRAY_BUFFER,
+                            bytemuck::cast_slice(idx.as_slice()),
+                            glow::STATIC_DRAW,
+                        );
+                        gl.bind_vertex_array(None);
+                        m.idx_ptr = iptr;
+                    }
+                    m.index_count = idx.len() as i32;
+                }
+                None => m.index_count = 0,
+            }
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(m.edge_vbo));
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, as_bytes(&data.edges), glow::STATIC_DRAW);
             m.tri_count = (data.tris.len() / TRI_STRIDE) as i32;
@@ -614,6 +673,7 @@ impl Renderer {
             unsafe {
                 gl.delete_vertex_array(m.tri_vao);
                 gl.delete_buffer(m.tri_vbo);
+                gl.delete_buffer(m.ibo);
                 gl.delete_vertex_array(m.edge_vao);
                 gl.delete_buffer(m.edge_vbo);
             }
@@ -682,8 +742,7 @@ impl Renderer {
                             center.y,
                         );
                         gl.uniform_4_f32_slice(Self::uloc(gl, p, "u_color").as_ref(), &col);
-                        gl.bind_vertex_array(Some(m.tri_vao));
-                        gl.draw_arrays(glow::TRIANGLES, 0, m.tri_count);
+                        Self::draw_tris(gl, m);
                     }
                     gl.depth_mask(true);
                     self.draw_meshes(gl, frame, key, fill, |o| o.outline.is_some());
@@ -806,6 +865,17 @@ impl Renderer {
         }
     }
 
+    unsafe fn draw_tris(gl: &glow::Context, m: &GpuMesh) {
+        unsafe {
+            gl.bind_vertex_array(Some(m.tri_vao));
+            if m.index_count > 0 {
+                gl.draw_elements(glow::TRIANGLES, m.index_count, glow::UNSIGNED_INT, 0);
+            } else {
+                gl.draw_arrays(glow::TRIANGLES, 0, m.tri_count);
+            }
+        }
+    }
+
     unsafe fn draw_meshes(
         &self,
         gl: &glow::Context,
@@ -847,8 +917,7 @@ impl Renderer {
                 gl.uniform_4_f32_slice(Self::uloc(gl, p, "u_color").as_ref(), &c);
                 gl.uniform_1_f32(Self::uloc(gl, p, "u_rough").as_ref(), o.roughness);
                 gl.uniform_1_f32(Self::uloc(gl, p, "u_metal").as_ref(), o.metallic);
-                gl.bind_vertex_array(Some(m.tri_vao));
-                gl.draw_arrays(glow::TRIANGLES, 0, m.tri_count);
+                Self::draw_tris(gl, m);
             }
         }
     }
@@ -868,6 +937,7 @@ impl Renderer {
             for (_, m) in self.cache.drain() {
                 gl.delete_vertex_array(m.tri_vao);
                 gl.delete_buffer(m.tri_vbo);
+                gl.delete_buffer(m.ibo);
                 gl.delete_vertex_array(m.edge_vao);
                 gl.delete_buffer(m.edge_vbo);
             }

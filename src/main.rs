@@ -4,8 +4,11 @@ mod app;
 mod camera;
 mod io;
 mod mesh;
+mod pen;
 mod render;
 mod scene;
+mod sculpt;
+mod store;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {

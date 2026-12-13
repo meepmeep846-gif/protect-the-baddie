@@ -56,6 +56,20 @@ impl Mesh {
         Self { positions, faces }
     }
 
+    /// An evenly divided all-quad sphere (a subdivided cube pushed out to a sphere): the best
+    /// starting shape for sculpting, with no poles. `level` doubles the resolution each step
+    /// (level 6 = 24 576 faces).
+    pub fn quad_sphere(radius: f32, level: u32) -> Self {
+        let mut m = Mesh::cube(2.0);
+        for _ in 0..level.min(8) {
+            m = m.catmull_clark();
+        }
+        for p in &mut m.positions {
+            *p = p.normalize_or_zero() * radius;
+        }
+        m
+    }
+
     pub fn plane(size: f32, subdivisions: u32) -> Self {
         let n = subdivisions.max(1) + 1;
         Self::grid(size, size, n, n)

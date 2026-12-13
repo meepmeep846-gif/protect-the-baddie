@@ -13,6 +13,9 @@ use crate::io::{self, Inbox};
 use crate::mesh::Mesh;
 use crate::render::{FrameDesc, MeshGpuData, ObjectDraw, Overlay, Renderer};
 use crate::scene::{Object, Scene, Transform};
+use crate::sculpt::{Brush, BrushSettings, GrabState, SculptSession};
+
+mod sculpt_ui;
 
 const APP_KEY: &str = "polyforge-state";
 const AXIS_COLORS: [Color32; 3] = [
@@ -30,6 +33,7 @@ const HANDLE_HIT: f32 = 22.0;
 pub enum Mode {
     Object,
     Edit,
+    Sculpt,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -58,10 +62,11 @@ pub enum Primitive {
     Cone,
     Torus,
     Capsule,
+    SculptBall,
 }
 
 impl Primitive {
-    const ALL: [Primitive; 8] = [
+    const ALL: [Primitive; 9] = [
         Primitive::Cube,
         Primitive::Plane,
         Primitive::UvSphere,
@@ -70,6 +75,7 @@ impl Primitive {
         Primitive::Cone,
         Primitive::Torus,
         Primitive::Capsule,
+        Primitive::SculptBall,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -81,6 +87,7 @@ impl Primitive {
             Primitive::Cone => "Cone",
             Primitive::Torus => "Torus",
             Primitive::Capsule => "Capsule",
+            Primitive::SculptBall => "Sculpt Ball",
         }
     }
     fn object_name(self) -> &'static str {
@@ -111,6 +118,7 @@ impl PrimitiveParams {
             Primitive::IcoSphere => (2, 0),
             Primitive::Torus => (48, 12),
             Primitive::Capsule => (24, 6),
+            Primitive::SculptBall => (6, 0),
             _ => (32, 16),
         };
         Self {
@@ -135,6 +143,7 @@ impl PrimitiveParams {
             Primitive::Cone => Mesh::cone(r, self.depth, self.segments),
             Primitive::Torus => Mesh::torus(r, self.minor, self.segments, self.rings),
             Primitive::Capsule => Mesh::capsule(r, self.depth, self.segments, self.rings),
+            Primitive::SculptBall => Mesh::quad_sphere(r, self.segments),
         }
     }
 }
@@ -216,7 +225,18 @@ struct SavedState {
     scene: Scene,
     camera: Camera,
     settings: ViewSettings,
+    #[serde(default)]
+    brush: BrushSettings,
+    /// When this was saved (ms since 1970).
+    #[serde(default)]
+    saved_at: f64,
+    /// The scene was too big for this storage and is kept in `store` instead.
+    #[serde(default)]
+    scene_elsewhere: bool,
 }
+
+/// Scenes with more vertices than this are autosaved only through `store` on the web.
+const BIG_SCENE_VERTS: usize = 20_000;
 
 #[derive(Serialize, Deserialize)]
 struct ProjectFile {
@@ -258,6 +278,57 @@ enum Drag {
     Gesture,
 }
 
+/// What is driving the current sculpt stroke.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StrokeSource {
+    Pen,
+    Finger(egui::TouchId),
+    Mouse,
+}
+
+struct SculptStroke {
+    source: StrokeSource,
+    brush: Brush,
+    invert: bool,
+    /// Latest input position (points).
+    pos: Vec2,
+    /// Stabilized position that trails `pos` (the brush follows this).
+    lazy: Vec2,
+    last_dab: Option<Vec2>,
+    pressure: f32,
+    undo_pushed: bool,
+    started: f64,
+    /// Grab brush: the grabbed region, its world anchor, and the screen start.
+    grab: Option<(GrabState, Vec3, Vec2)>,
+}
+
+/// A finger on the screen (stylus touches are handled separately, see `pen`).
+#[derive(Clone, Copy, Debug)]
+struct Finger {
+    pos: Pos2,
+    prev: Pos2,
+    start: Pos2,
+    t0: f64,
+    force: f32,
+    /// Started on the 3D view (not on a panel or button), so it may navigate or sculpt.
+    valid: bool,
+}
+
+/// Tracks taps with several fingers (two-finger tap = undo, three = redo).
+#[derive(Default)]
+struct TapGesture {
+    active: bool,
+    max_fingers: usize,
+    start: f64,
+    moved: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum QuickButton {
+    Smooth,
+    Invert,
+}
+
 struct CachedMesh {
     key: u64,
     evaluated: Arc<Mesh>,
@@ -284,6 +355,45 @@ pub struct PolyforgeApp {
     show_help: bool,
     show_about: bool,
     applied_scale: f32,
+    // --- Sculpt mode
+    sculpt: Option<SculptSession>,
+    /// The scene's positions changed outside the session (undo/redo): reload them.
+    sculpt_reload: bool,
+    brush: BrushSettings,
+    stroke: Option<SculptStroke>,
+    fingers: HashMap<u64, Finger>,
+    tap: TapGesture,
+    pen_seen_at: f64,
+    touch_seen_at: f64,
+    pen_hover: Option<Pos2>,
+    mouse_hover: Option<Pos2>,
+    quick_rects: Vec<(QuickButton, Rect)>,
+    quick_latched: [bool; 2],
+    quick_hold_used: [bool; 2],
+    /// The view when the first finger of a gesture landed (to undo palm-induced orbits).
+    finger_camera: Option<(f64, Camera)>,
+    ctx_modifiers: egui::Modifiers,
+    // --- Autosave bookkeeping
+    edit_counter: u64,
+    last_saved: Option<(u64, String)>,
+    scene_inbox: crate::store::SceneInbox,
+    /// Accept a stored scene saved at or after this time (None: don't wait for one).
+    accept_stored_after: Option<f64>,
+    frame_time: f64,
+    /// Autosave waits until this time (just after a stroke) so it never interrupts sculpting.
+    busy_until: f64,
+}
+
+/// Memory the undo history may use before old steps are dropped.
+const UNDO_BUDGET: usize = 192 << 20;
+
+/// Rough memory use of a scene copy.
+fn scene_bytes(scene: &Scene) -> usize {
+    scene
+        .objects
+        .iter()
+        .map(|o| o.mesh.positions.len() * 12 + o.mesh.faces.len() * 44 + 256)
+        .sum()
 }
 
 fn hash_object(o: &Object) -> u64 {
@@ -351,19 +461,55 @@ impl PolyforgeApp {
             show_help: false,
             show_about: false,
             applied_scale: 0.0,
+            sculpt: None,
+            sculpt_reload: false,
+            brush: BrushSettings::default(),
+            stroke: None,
+            fingers: HashMap::new(),
+            tap: TapGesture::default(),
+            pen_seen_at: -10.0,
+            touch_seen_at: -10.0,
+            pen_hover: None,
+            mouse_hover: None,
+            quick_rects: Vec::new(),
+            quick_latched: [false; 2],
+            quick_hold_used: [false; 2],
+            finger_camera: None,
+            ctx_modifiers: egui::Modifiers::NONE,
+            edit_counter: 0,
+            last_saved: None,
+            scene_inbox: Default::default(),
+            accept_stored_after: None,
+            frame_time: 0.0,
+            busy_until: 0.0,
         };
         if let Some(storage) = cc.storage {
             if let Some(saved) = eframe::get_value::<SavedState>(storage, APP_KEY) {
                 app.scene = saved.scene;
                 app.camera = saved.camera;
                 app.settings = saved.settings;
+                app.brush = saved.brush;
                 app.status = "Restored your last session.".into();
+                if saved.scene_elsewhere {
+                    app.scene = Scene::default();
+                    app.status = "Loading your last session…".into();
+                    app.accept_stored_after = Some(saved.saved_at);
+                } else {
+                    // A newer copy may be in the scene store.
+                    app.accept_stored_after = Some(saved.saved_at + 1.0);
+                }
+            } else {
+                app.accept_stored_after = Some(0.0);
             }
+        }
+        if crate::store::SEPARATE_SCENE_STORE && app.accept_stored_after.is_some() {
+            crate::store::load_scene(app.scene_inbox.clone(), &cc.egui_ctx);
         }
         if let Some(gl) = cc.gl.as_ref() {
             *app.renderer.lock().unwrap() = Some(Renderer::new(gl));
         }
         setup_style(&cc.egui_ctx);
+        crate::pen::install(&cc.egui_ctx);
         app
     }
 
@@ -381,21 +527,29 @@ impl PolyforgeApp {
     fn push_undo(&mut self) {
         let s = self.snapshot();
         self.undo.push_back(s);
-        while self.undo.len() > 64 {
-            self.undo.pop_front();
+        // Keep at most 64 steps, and less for dense sculpts so memory stays bounded (iPad).
+        let mut total: usize = self.undo.iter().map(|s| scene_bytes(&s.scene)).sum();
+        while self.undo.len() > 64 || (self.undo.len() > 4 && total > UNDO_BUDGET) {
+            if let Some(old) = self.undo.pop_front() {
+                total -= scene_bytes(&old.scene);
+            }
         }
         self.redo.clear();
         // Any new edit ends the "adjust last operation" window (run_op re-opens it).
         self.last_op = None;
+        self.edit_counter += 1;
     }
 
     fn restore(&mut self, s: Snapshot) {
         self.scene = s.scene;
         self.mode = s.mode;
         self.edit_sel = s.edit_sel;
-        if self.mode == Mode::Edit && self.scene.active_object().is_none() {
+        if self.mode != Mode::Object && self.scene.active_object().is_none() {
             self.mode = Mode::Object;
         }
+        self.stroke = None;
+        self.sculpt_reload = true;
+        self.edit_counter += 1;
     }
 
     fn do_undo(&mut self) {
@@ -641,31 +795,48 @@ impl PolyforgeApp {
     }
 
     fn toggle_edit_mode(&mut self) {
-        match self.mode {
-            Mode::Object => {
-                if let Some(a) = self.scene.active {
-                    self.scene.selected.insert(a);
-                    self.mode = Mode::Edit;
-                    self.edit_sel.clear();
-                    self.last_op = None;
-                    self.status =
-                        "Edit Mode: tap vertices, edges or faces. Use the gizmo to move them."
-                            .into();
-                } else {
-                    self.status = "Select an object first.".into();
-                }
-            }
-            Mode::Edit => {
-                self.mode = Mode::Object;
-                self.last_op = None;
-                self.status = "Object Mode".into();
-            }
+        if self.mode == Mode::Object {
+            self.set_mode(Mode::Edit);
+        } else {
+            self.set_mode(Mode::Object);
+        }
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        if mode == self.mode {
+            return;
+        }
+        if mode != Mode::Object && self.scene.active_object().is_none() {
+            self.status = "Select an object first.".into();
+            return;
+        }
+        if self.mode == Mode::Sculpt {
+            self.end_stroke();
+            self.sculpt = None;
         }
         self.drag = None;
+        self.last_op = None;
+        match mode {
+            Mode::Object => {
+                self.mode = Mode::Object;
+                self.status = "Object Mode".into();
+            }
+            Mode::Edit => {
+                if let Some(a) = self.scene.active {
+                    self.scene.selected.insert(a);
+                }
+                self.mode = Mode::Edit;
+                self.edit_sel.clear();
+                self.status =
+                    "Edit Mode: tap vertices, edges or faces. Use the gizmo to move them.".into();
+            }
+            Mode::Sculpt => self.enter_sculpt(),
+        }
     }
 
     fn delete(&mut self) {
         match self.mode {
+            Mode::Sculpt => {}
             Mode::Object => {
                 if !self.scene.selected.is_empty() {
                     self.object_edit("Deleted", |s| s.delete_selected());
@@ -687,6 +858,7 @@ impl PolyforgeApp {
 
     fn duplicate(&mut self) {
         match self.mode {
+            Mode::Sculpt => {}
             Mode::Object => {
                 if !self.scene.selected.is_empty() {
                     self.run_op(OpKind::Array {
@@ -704,6 +876,7 @@ impl PolyforgeApp {
 
     fn select_all(&mut self, action: i32) {
         match self.mode {
+            Mode::Sculpt => {}
             Mode::Object => {
                 let all: HashSet<u64> = self
                     .scene
@@ -774,7 +947,7 @@ impl PolyforgeApp {
                     pts = sel;
                 }
             }
-            Mode::Object => {
+            Mode::Object | Mode::Sculpt => {
                 let objs: Vec<&Object> = if self.scene.selected.is_empty() {
                     self.scene.objects.iter().collect()
                 } else {
@@ -891,6 +1064,28 @@ impl PolyforgeApp {
 
     // ------------------------------------------------------------------
     // Picking
+
+    /// Takes over the autosaved scene once the scene store has delivered it.
+    fn take_stored_scene(&mut self) {
+        let Some((saved_at, bytes)) = self.scene_inbox.borrow_mut().take() else {
+            return;
+        };
+        let Some(min) = self.accept_stored_after.take() else { return };
+        // Only if it is newer than what was restored and nothing has been edited since.
+        if saved_at < min || !self.undo.is_empty() {
+            return;
+        }
+        match serde_json::from_slice::<Scene>(&bytes) {
+            Ok(scene) => {
+                self.scene = scene;
+                self.mode = Mode::Object;
+                self.sculpt = None;
+                self.edit_sel.clear();
+                self.status = "Restored your last session.".into();
+            }
+            Err(e) => self.status = format!("Could not restore the last session: {e}"),
+        }
+    }
 
     fn cached(&mut self, id: u64) -> Option<&CachedMesh> {
         let o = self.scene.get(id)?;
@@ -1024,6 +1219,7 @@ impl PolyforgeApp {
     fn handle_tap(&mut self, view: &ViewInfo, screen: Vec2, shift: bool) {
         let extend = shift || self.settings.extend;
         match self.mode {
+            Mode::Sculpt => {}
             Mode::Object => {
                 let hit = self.pick_object(view, screen);
                 match hit {
@@ -1080,6 +1276,7 @@ impl PolyforgeApp {
         let extend = shift || self.settings.extend;
         let inside = |p: Option<Vec2>| p.is_some_and(|p| rect.contains(to_pos(p)));
         match self.mode {
+            Mode::Sculpt => {}
             Mode::Object => {
                 if !extend {
                     self.scene.selected.clear();
@@ -1139,6 +1336,7 @@ impl PolyforgeApp {
     fn pivot(&self) -> Option<Vec3> {
         match self.mode {
             Mode::Object => self.scene.selection_center(),
+            Mode::Sculpt => None,
             Mode::Edit => {
                 let o = self.scene.active_object()?;
                 if self.edit_sel.is_empty() {
@@ -1198,6 +1396,7 @@ impl PolyforgeApp {
             return false;
         };
         let targets = match self.mode {
+            Mode::Sculpt => return false,
             Mode::Object => Targets::Objects(
                 self.scene
                     .objects
@@ -1402,7 +1601,8 @@ impl PolyforgeApp {
     // Keyboard
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
+        // Only a text field takes the keys; a focused button or slider must not block shortcuts.
+        if ctx.text_edit_focused() {
             return;
         }
         use egui::Key;
@@ -1422,7 +1622,11 @@ impl PolyforgeApp {
                 .collect();
             (keys, i.modifiers)
         });
+        self.ctx_modifiers = mods;
         for key in pressed {
+            if self.mode == Mode::Sculpt && self.sculpt_key(key, mods) {
+                continue;
+            }
             match key {
                 Key::Z if mods.command && mods.shift => self.do_redo(),
                 Key::Z if mods.command => self.do_undo(),
@@ -1561,6 +1765,8 @@ impl PolyforgeApp {
             });
             if self.mode == Mode::Object {
                 ui.menu_button("Object", |ui| self.object_menu(ui));
+            } else if self.mode == Mode::Sculpt {
+                ui.menu_button("Sculpt", |ui| self.sculpt_menu(ui));
             } else {
                 ui.menu_button("Mesh", |ui| self.mesh_menu(ui));
                 ui.menu_button("Select", |ui| {
@@ -1613,8 +1819,13 @@ impl PolyforgeApp {
             let mut mode = self.mode;
             ui.selectable_value(&mut mode, Mode::Object, "Object Mode");
             ui.selectable_value(&mut mode, Mode::Edit, "Edit Mode");
+            ui.selectable_value(&mut mode, Mode::Sculpt, "Sculpt Mode");
             if mode != self.mode {
-                self.toggle_edit_mode();
+                self.set_mode(mode);
+            }
+            if self.mode == Mode::Sculpt {
+                ui.separator();
+                self.sculpt_header(ui);
             }
             if self.mode == Mode::Edit {
                 ui.separator();
@@ -1635,11 +1846,14 @@ impl PolyforgeApp {
             {
                 self.do_redo();
             }
-            ui.separator();
-            ui.toggle_value(&mut self.settings.extend, "＋ Multi-select")
-                .on_hover_text("Taps add to / remove from the selection (like holding Shift)");
-            ui.toggle_value(&mut self.settings.snap, "Snap")
-                .on_hover_text("Move, rotate and scale in steps");
+            if self.mode != Mode::Sculpt {
+                ui.separator();
+                ui.toggle_value(&mut self.settings.extend, "＋ Multi-select").on_hover_text(
+                    "Taps add to / remove from the selection (like holding Shift)",
+                );
+                ui.toggle_value(&mut self.settings.snap, "Snap")
+                    .on_hover_text("Move, rotate and scale in steps");
+            }
             ui.toggle_value(&mut self.settings.xray, "X-ray");
             ui.toggle_value(&mut self.settings.wireframe, "Wire");
         });
@@ -1861,6 +2075,10 @@ impl PolyforgeApp {
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
+        if self.mode == Mode::Sculpt {
+            self.sculpt_toolbar(ui);
+            return;
+        }
         let tools = [
             (
                 Tool::Select,
@@ -1913,7 +2131,10 @@ impl PolyforgeApp {
                     self.delete();
                 }
                 if btn(ui, "Edit Mode").clicked() {
-                    self.toggle_edit_mode();
+                    self.set_mode(Mode::Edit);
+                }
+                if btn(ui, "Sculpt Mode").clicked() {
+                    self.set_mode(Mode::Sculpt);
                 }
             }
             Mode::Edit => {
@@ -1959,6 +2180,7 @@ impl PolyforgeApp {
                     self.toggle_edit_mode();
                 }
             }
+            Mode::Sculpt => {}
         }
     }
 
@@ -1975,6 +2197,11 @@ impl PolyforgeApp {
                 };
                 if self.scene.get(active).is_none() {
                     return;
+                }
+                if self.mode == Mode::Sculpt {
+                    egui::CollapsingHeader::new("Brush")
+                        .default_open(true)
+                        .show(ui, |ui| self.sculpt_panel(ui));
                 }
                 if self.mode == Mode::Edit {
                     egui::CollapsingHeader::new("Selection")
@@ -2324,6 +2551,11 @@ impl PolyforgeApp {
                                     )
                                     .changed();
                             }
+                            Primitive::SculptBall => {
+                                changed |= ui
+                                    .add(egui::Slider::new(&mut p.segments, 2..=7).text("Detail"))
+                                    .changed();
+                            }
                             Primitive::UvSphere | Primitive::Torus | Primitive::Capsule => {
                                 changed |= ui
                                     .add(
@@ -2436,6 +2668,14 @@ impl PolyforgeApp {
             ui.label("• Navigation buttons (top-right): drag ✋ to pan, 🔍 to zoom; tap axis balls to look along an axis");
             ui.label("• After Extrude, Inset, Add etc. tweak values in the “Adjust” panel (bottom-left)");
             ui.separator();
+            ui.heading("Sculpt Mode (Apple Pencil)");
+            ui.label("• Add → Sculpt Ball gives a smooth, even base; or Subdivide any mesh for detail");
+            ui.label("• The pencil sculpts, pressure sets the strength. Fingers only navigate, a resting palm is ignored");
+            ui.label("• One finger: orbit · two fingers: pan, pinch to zoom, twist to rotate");
+            ui.label("• Two-finger tap: undo · three-finger tap: redo");
+            ui.label("• Hold “≈ Smooth” or “± Invert” (left) with a finger while sculpting, or tap to latch");
+            ui.label("• Size and strength sliders sit on the left edge of the view");
+            ui.separator();
             ui.heading("Keyboard / mouse");
             ui.label("Left-drag empty space: orbit · Right/middle-drag: pan · Wheel: zoom");
             ui.label("Tab: Object/Edit mode · 1/2/3: vertex/edge/face");
@@ -2443,6 +2683,8 @@ impl PolyforgeApp {
             ui.label("A select all · Alt+A none · X/Delete delete · Shift+D duplicate");
             ui.label("E extrude · I inset · M merge · L select linked · F frame selected · H x-ray");
             ui.label("Ctrl+Z undo · Ctrl+Shift+Z redo · Ctrl+S save project · Esc cancel drag");
+            ui.label("Sculpt: X draw · C clay · Shift+C crease · I inflate · S smooth · T flatten · P pinch · G grab");
+            ui.label("Sculpt: [ / ] brush size · hold Shift to smooth, Ctrl to invert · drag off the model to orbit");
         });
         egui::Window::new("About Polyforge").open(&mut self.show_about).show(ctx, |ui| {
             ui.label("Polyforge is a free, open-source 3D modeling app written in Rust.");
@@ -2464,6 +2706,11 @@ impl PolyforgeApp {
 
         // Navigation widgets are laid out first so they can claim their input.
         let nav_used = self.nav_widgets(ui, rect, &view);
+
+        if self.mode == Mode::Sculpt && self.sync_sculpt() {
+            self.sculpt_viewport(ui, rect, &response, &view, nav_used);
+            return;
+        }
 
         let (shift, ctrl, fine) =
             ctx.input(|i| (i.modifiers.shift, i.modifiers.command, i.modifiers.shift));
@@ -2601,10 +2848,14 @@ impl PolyforgeApp {
         let editing = (self.mode == Mode::Edit)
             .then_some(self.scene.active)
             .flatten();
+        let sculpting = self.mode == Mode::Sculpt;
         for id in ids {
-            let gpu = match self.cached(id) {
-                Some(c) => c.gpu.clone(),
-                None => continue,
+            let gpu = match self.sculpt.as_mut().filter(|s| sculpting && s.object == id) {
+                Some(s) => s.gpu(),
+                None => match self.cached(id) {
+                    Some(c) => c.gpu.clone(),
+                    None => continue,
+                },
             };
             let o = self.scene.get(id).unwrap();
             let selected = self.scene.selected.contains(&id);
@@ -2838,6 +3089,7 @@ impl PolyforgeApp {
         // Mode banner.
         let label = match self.mode {
             Mode::Object => "Object Mode".to_string(),
+            Mode::Sculpt => format!("Sculpt Mode · {}", self.brush.brush.name()),
             Mode::Edit => format!(
                 "Edit Mode · {}",
                 match self.select_mode {
@@ -3023,10 +3275,22 @@ impl PolyforgeApp {
             ui.label(&self.status);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (mut v, mut f, mut t) = (0, 0, 0);
-                for c in self.cache.values() {
+                let sculpted = self
+                    .sculpt
+                    .as_ref()
+                    .filter(|_| self.mode == Mode::Sculpt);
+                for (id, c) in &self.cache {
+                    if sculpted.is_some_and(|s| s.object == *id) {
+                        continue;
+                    }
                     v += c.evaluated.positions.len();
                     f += c.evaluated.faces.len();
-                    t += c.gpu.tris.len() / 27;
+                    t += c.gpu.triangle_count();
+                }
+                if let Some(s) = sculpted {
+                    v += s.vertex_count();
+                    f += s.face_count();
+                    t += s.triangle_count();
                 }
                 ui.weak(format!(
                     "Objects {} · Verts {v} · Faces {f} · Tris {t}",
@@ -3066,7 +3330,9 @@ impl eframe::App for PolyforgeApp {
             ctx.set_zoom_factor(self.settings.ui_scale);
             self.applied_scale = self.settings.ui_scale;
         }
+        self.frame_time = ctx.input(|i| i.time);
         self.handle_incoming_files(&ctx);
+        self.take_stored_scene();
         self.handle_keys(&ctx);
 
         egui::Panel::top("header").show(ui, |ui| {
@@ -3097,18 +3363,52 @@ impl eframe::App for PolyforgeApp {
         self.last_op_panel(&ctx, viewport_rect);
         self.help_windows(&ctx);
 
-        if self.drag.is_some() {
+        if self.drag.is_some() || self.stroke.is_some() {
             ctx.request_repaint();
+        }
+        // Anything in progress may be changing the scene: let the next autosave run.
+        if self.drag.is_some()
+            || self.stroke.is_some()
+            || ctx.input(|i| i.pointer.any_down() || i.any_touches())
+        {
+            self.edit_counter += 1;
         }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        // Writing a big sculpt takes a moment: never in the middle of sculpting, and only when
+        // something changed.
+        if self.stroke.is_some() || self.frame_time < self.busy_until {
+            return;
+        }
+        let light = serde_json::to_string(&(&self.camera, &self.settings, &self.brush))
+            .unwrap_or_default();
+        let key = (self.edit_counter, light);
+        if self.last_saved.as_ref() == Some(&key) {
+            return;
+        }
+        let saved_at = crate::store::now_ms();
+        let verts: usize = self.scene.objects.iter().map(|o| o.mesh.positions.len()).sum();
+        let elsewhere = crate::store::SEPARATE_SCENE_STORE && verts > BIG_SCENE_VERTS;
+        if crate::store::SEPARATE_SCENE_STORE {
+            if let Ok(bytes) = serde_json::to_vec(&self.scene) {
+                crate::store::save_scene(saved_at, bytes);
+            }
+        }
         let state = SavedState {
-            scene: self.scene.clone(),
+            scene: if elsewhere {
+                Scene::default()
+            } else {
+                self.scene.clone()
+            },
             camera: self.camera.clone(),
             settings: self.settings.clone(),
+            brush: self.brush.clone(),
+            saved_at,
+            scene_elsewhere: elsewhere,
         };
         eframe::set_value(storage, APP_KEY, &state);
+        self.last_saved = Some(key);
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
