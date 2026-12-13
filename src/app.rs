@@ -1,0 +1,3123 @@
+//! The Polyforge application: UI, tools, input handling and scene editing.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex};
+
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2 as EVec2};
+use glam::{Mat4, Quat, Vec2, Vec3};
+use serde::{Deserialize, Serialize};
+
+use crate::camera::{Camera, ViewInfo};
+use crate::io::{self, Inbox};
+use crate::mesh::Mesh;
+use crate::render::{FrameDesc, MeshGpuData, ObjectDraw, Overlay, Renderer};
+use crate::scene::{Object, Scene, Transform};
+
+const APP_KEY: &str = "polyforge-state";
+const AXIS_COLORS: [Color32; 3] = [
+    Color32::from_rgb(232, 64, 80),
+    Color32::from_rgb(120, 200, 40),
+    Color32::from_rgb(60, 130, 245),
+];
+const AXIS_NAMES: [&str; 3] = ["X", "Y", "Z"];
+const SELECT_ORANGE: [f32; 4] = [1.0, 0.55, 0.12, 1.0];
+const ACTIVE_YELLOW: [f32; 4] = [1.0, 0.78, 0.30, 1.0];
+const GIZMO_LEN: f32 = 90.0;
+const HANDLE_HIT: f32 = 22.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Mode {
+    Object,
+    Edit,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum SelectMode {
+    Vertex,
+    Edge,
+    Face,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Tool {
+    Select,
+    Box,
+    Move,
+    Rotate,
+    Scale,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Primitive {
+    Cube,
+    Plane,
+    UvSphere,
+    IcoSphere,
+    Cylinder,
+    Cone,
+    Torus,
+    Capsule,
+}
+
+impl Primitive {
+    const ALL: [Primitive; 8] = [
+        Primitive::Cube,
+        Primitive::Plane,
+        Primitive::UvSphere,
+        Primitive::IcoSphere,
+        Primitive::Cylinder,
+        Primitive::Cone,
+        Primitive::Torus,
+        Primitive::Capsule,
+    ];
+    fn name(self) -> &'static str {
+        match self {
+            Primitive::Cube => "Cube",
+            Primitive::Plane => "Plane",
+            Primitive::UvSphere => "UV Sphere",
+            Primitive::IcoSphere => "Ico Sphere",
+            Primitive::Cylinder => "Cylinder",
+            Primitive::Cone => "Cone",
+            Primitive::Torus => "Torus",
+            Primitive::Capsule => "Capsule",
+        }
+    }
+    fn object_name(self) -> &'static str {
+        match self {
+            Primitive::UvSphere => "Sphere",
+            Primitive::IcoSphere => "Icosphere",
+            other => other.name(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PrimitiveParams {
+    pub kind: Primitive,
+    pub size: f32,
+    pub segments: u32,
+    pub rings: u32,
+    pub minor: f32,
+    pub depth: f32,
+    pub location: Vec3,
+}
+
+impl PrimitiveParams {
+    fn new(kind: Primitive, location: Vec3) -> Self {
+        let (segments, rings) = match kind {
+            Primitive::Cube => (1, 1),
+            Primitive::Plane => (1, 1),
+            Primitive::IcoSphere => (2, 0),
+            Primitive::Torus => (48, 12),
+            Primitive::Capsule => (24, 6),
+            _ => (32, 16),
+        };
+        Self {
+            kind,
+            size: 2.0,
+            segments,
+            rings,
+            minor: 0.25,
+            depth: 2.0,
+            location,
+        }
+    }
+
+    fn build(&self) -> Mesh {
+        let r = self.size * 0.5;
+        match self.kind {
+            Primitive::Cube => Mesh::cube(self.size),
+            Primitive::Plane => Mesh::plane(self.size, self.segments),
+            Primitive::UvSphere => Mesh::uv_sphere(r, self.segments, self.rings),
+            Primitive::IcoSphere => Mesh::ico_sphere(r, self.segments),
+            Primitive::Cylinder => Mesh::cylinder(r, self.depth, self.segments),
+            Primitive::Cone => Mesh::cone(r, self.depth, self.segments),
+            Primitive::Torus => Mesh::torus(r, self.minor, self.segments, self.rings),
+            Primitive::Capsule => Mesh::capsule(r, self.depth, self.segments, self.rings),
+        }
+    }
+}
+
+/// Operations whose parameters can be tweaked afterwards ("Adjust Last Operation").
+#[derive(Clone, Debug)]
+enum OpKind {
+    Add(PrimitiveParams),
+    Extrude { distance: f32 },
+    Inset { thickness: f32, depth: f32 },
+    Subdivide { cuts: u32 },
+    Smooth { factor: f32, iterations: u32 },
+    MergeByDistance { distance: f32 },
+    Array { count: u32, offset: Vec3 },
+    Spin { steps: u32, angle: f32 },
+}
+
+impl OpKind {
+    fn label(&self) -> &'static str {
+        match self {
+            OpKind::Add(_) => "Add Primitive",
+            OpKind::Extrude { .. } => "Extrude",
+            OpKind::Inset { .. } => "Inset Faces",
+            OpKind::Subdivide { .. } => "Subdivide",
+            OpKind::Smooth { .. } => "Smooth Vertices",
+            OpKind::MergeByDistance { .. } => "Merge by Distance",
+            OpKind::Array { .. } => "Array Duplicate",
+            OpKind::Spin { .. } => "Spin",
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Snapshot {
+    scene: Scene,
+    mode: Mode,
+    edit_sel: HashSet<u32>,
+}
+
+struct LastOp {
+    before: Snapshot,
+    kind: OpKind,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewSettings {
+    pub grid: bool,
+    pub xray: bool,
+    pub wireframe: bool,
+    pub snap: bool,
+    pub extend: bool,
+    pub show_props: bool,
+    pub show_tools: bool,
+    pub ui_scale: f32,
+    pub move_step: f32,
+    pub rotate_step: f32,
+}
+
+impl Default for ViewSettings {
+    fn default() -> Self {
+        Self {
+            grid: true,
+            xray: false,
+            wireframe: false,
+            snap: false,
+            extend: false,
+            show_props: true,
+            show_tools: true,
+            ui_scale: 1.0,
+            move_step: 0.25,
+            rotate_step: 15.0,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedState {
+    scene: Scene,
+    camera: Camera,
+    settings: ViewSettings,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ProjectFile {
+    format: String,
+    version: u32,
+    scene: Scene,
+    camera: Camera,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Handle {
+    Axis(usize),
+    Center,
+}
+
+#[derive(Clone)]
+enum Targets {
+    Objects(Vec<(u64, Transform)>),
+    Verts { inv: Mat4, start: Vec<(u32, Vec3)> },
+}
+
+#[derive(Clone)]
+struct TransformDrag {
+    tool: Tool,
+    handle: Handle,
+    pivot: Vec3,
+    start_pointer: Vec2,
+    prev_angle: f32,
+    total_angle: f32,
+    targets: Targets,
+}
+
+enum Drag {
+    Orbit,
+    Pan,
+    Box(Pos2),
+    Transform(TransformDrag),
+    /// Started inside a multi-touch gesture; ignore until release.
+    Gesture,
+}
+
+struct CachedMesh {
+    key: u64,
+    evaluated: Arc<Mesh>,
+    gpu: Arc<MeshGpuData>,
+}
+
+pub struct PolyforgeApp {
+    scene: Scene,
+    camera: Camera,
+    settings: ViewSettings,
+    mode: Mode,
+    select_mode: SelectMode,
+    tool: Tool,
+    edit_sel: HashSet<u32>,
+    undo: VecDeque<Snapshot>,
+    redo: Vec<Snapshot>,
+    last_op: Option<LastOp>,
+    drag: Option<Drag>,
+    renderer: Arc<Mutex<Option<Renderer>>>,
+    cache: HashMap<u64, CachedMesh>,
+    inbox: Inbox,
+    status: String,
+    rename_buffer: Option<(u64, String)>,
+    show_help: bool,
+    show_about: bool,
+    applied_scale: f32,
+}
+
+fn hash_object(o: &Object) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for p in &o.mesh.positions {
+        p.x.to_bits().hash(&mut h);
+        p.y.to_bits().hash(&mut h);
+        p.z.to_bits().hash(&mut h);
+    }
+    o.mesh.faces.hash(&mut h);
+    o.smooth.hash(&mut h);
+    o.modifiers.mirror_x.hash(&mut h);
+    o.modifiers.mirror_merge.to_bits().hash(&mut h);
+    o.modifiers.subdivision.hash(&mut h);
+    h.finish()
+}
+
+fn to_vec2(p: Pos2) -> Vec2 {
+    Vec2::new(p.x, p.y)
+}
+
+fn to_pos(v: Vec2) -> Pos2 {
+    Pos2::new(v.x, v.y)
+}
+
+fn srgb_to_linear(c: f32) -> f32 {
+    c.max(0.0).powf(2.2)
+}
+
+fn dist_to_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let ab = b - a;
+    let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
+    (a + ab * t).distance(p)
+}
+
+fn snap(v: f32, step: f32) -> f32 {
+    if step > 0.0 {
+        (v / step).round() * step
+    } else {
+        v
+    }
+}
+
+impl PolyforgeApp {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let mut app = Self {
+            scene: Scene::starter(),
+            camera: Camera::default(),
+            settings: ViewSettings::default(),
+            mode: Mode::Object,
+            select_mode: SelectMode::Vertex,
+            tool: Tool::Select,
+            edit_sel: HashSet::new(),
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+            last_op: None,
+            drag: None,
+            renderer: Arc::new(Mutex::new(None)),
+            cache: HashMap::new(),
+            inbox: Default::default(),
+            status:
+                "Welcome! Tap an object to select it, drag empty space to orbit, pinch to zoom."
+                    .into(),
+            rename_buffer: None,
+            show_help: false,
+            show_about: false,
+            applied_scale: 0.0,
+        };
+        if let Some(storage) = cc.storage {
+            if let Some(saved) = eframe::get_value::<SavedState>(storage, APP_KEY) {
+                app.scene = saved.scene;
+                app.camera = saved.camera;
+                app.settings = saved.settings;
+                app.status = "Restored your last session.".into();
+            }
+        }
+        if let Some(gl) = cc.gl.as_ref() {
+            *app.renderer.lock().unwrap() = Some(Renderer::new(gl));
+        }
+        setup_style(&cc.egui_ctx);
+        app
+    }
+
+    // ------------------------------------------------------------------
+    // Undo / redo
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            scene: self.scene.clone(),
+            mode: self.mode,
+            edit_sel: self.edit_sel.clone(),
+        }
+    }
+
+    fn push_undo(&mut self) {
+        let s = self.snapshot();
+        self.undo.push_back(s);
+        while self.undo.len() > 64 {
+            self.undo.pop_front();
+        }
+        self.redo.clear();
+        // Any new edit ends the "adjust last operation" window (run_op re-opens it).
+        self.last_op = None;
+    }
+
+    fn restore(&mut self, s: Snapshot) {
+        self.scene = s.scene;
+        self.mode = s.mode;
+        self.edit_sel = s.edit_sel;
+        if self.mode == Mode::Edit && self.scene.active_object().is_none() {
+            self.mode = Mode::Object;
+        }
+    }
+
+    fn do_undo(&mut self) {
+        if let Some(s) = self.undo.pop_back() {
+            let cur = self.snapshot();
+            self.redo.push(cur);
+            self.restore(s);
+            self.last_op = None;
+            self.drag = None;
+            self.status = "Undo".into();
+        }
+    }
+
+    fn do_redo(&mut self) {
+        if let Some(s) = self.redo.pop() {
+            let cur = self.snapshot();
+            self.undo.push_back(cur);
+            self.restore(s);
+            self.last_op = None;
+            self.drag = None;
+            self.status = "Redo".into();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Operations
+
+    fn run_op(&mut self, kind: OpKind) {
+        self.push_undo();
+        let before = self.snapshot();
+        self.apply_op(&kind);
+        self.status = kind.label().to_string();
+        self.last_op = Some(LastOp { before, kind });
+    }
+
+    fn rerun_last_op(&mut self) {
+        if let Some(last) = self.last_op.take() {
+            self.restore(last.before.clone());
+            self.apply_op(&last.kind);
+            self.last_op = Some(last);
+        }
+    }
+
+    fn apply_op(&mut self, kind: &OpKind) {
+        match kind {
+            OpKind::Add(p) => {
+                let id = self.scene.add(
+                    p.kind.object_name(),
+                    p.build(),
+                    Transform {
+                        location: p.location,
+                        ..Default::default()
+                    },
+                );
+                if self.mode == Mode::Edit {
+                    self.mode = Mode::Object;
+                }
+                self.scene.select_only(id);
+            }
+            OpKind::Extrude { distance } => {
+                let sel = self.edit_sel.clone();
+                if let Some(o) = self.scene.active_object_mut() {
+                    self.edit_sel = o.mesh.extrude(&sel, *distance);
+                }
+                self.select_mode_fixup_after_extrude();
+            }
+            OpKind::Inset { thickness, depth } => {
+                let sel = self.edit_sel.clone();
+                if let Some(o) = self.scene.active_object_mut() {
+                    self.edit_sel = o.mesh.inset(&sel, *thickness, *depth);
+                }
+            }
+            OpKind::Subdivide { cuts } => {
+                for _ in 0..*cuts {
+                    let sel = self.edit_sel.clone();
+                    if let Some(o) = self.scene.active_object_mut() {
+                        self.edit_sel = o.mesh.subdivide_selected(&sel);
+                    }
+                }
+            }
+            OpKind::Smooth { factor, iterations } => {
+                let sel = self.edit_sel.clone();
+                if let Some(o) = self.scene.active_object_mut() {
+                    o.mesh.smooth_vertices(&sel, *factor, *iterations);
+                }
+            }
+            OpKind::MergeByDistance { distance } => {
+                if let Some(o) = self.scene.active_object_mut() {
+                    let removed = o.mesh.merge_by_distance(*distance);
+                    self.status = format!("Removed {removed} vertices");
+                }
+                self.edit_sel.clear();
+            }
+            OpKind::Array { count, offset } => {
+                if self.mode == Mode::Edit {
+                    let sel = self.edit_sel.clone();
+                    if let Some(o) = self.scene.active_object_mut() {
+                        let faces = o.mesh.selected_faces(&sel);
+                        let mut part = Mesh::default();
+                        let mut remap = HashMap::new();
+                        for &f in &faces {
+                            let nf: Vec<u32> = o.mesh.faces[f]
+                                .iter()
+                                .map(|&i| {
+                                    *remap.entry(i).or_insert_with(|| {
+                                        part.positions.push(o.mesh.positions[i as usize]);
+                                        part.positions.len() as u32 - 1
+                                    })
+                                })
+                                .collect();
+                            part.faces.push(nf);
+                        }
+                        let mut new_sel = HashSet::new();
+                        for k in 1..=*count {
+                            let base = o.mesh.positions.len() as u32;
+                            let mut copy = part.clone();
+                            copy.transform(Mat4::from_translation(*offset * k as f32));
+                            o.mesh.append(&copy);
+                            if k == *count {
+                                new_sel.extend(base..base + copy.positions.len() as u32);
+                            }
+                        }
+                        if !new_sel.is_empty() {
+                            self.edit_sel = new_sel;
+                        }
+                    }
+                } else {
+                    let ids: Vec<u64> = self.scene.selected.iter().copied().collect();
+                    let mut new_ids = Vec::new();
+                    for id in ids {
+                        let Some(src) = self.scene.get(id).cloned() else {
+                            continue;
+                        };
+                        for k in 1..=*count {
+                            let mut t = src.transform.clone();
+                            t.location += *offset * k as f32;
+                            let nid = self.scene.add(&src.name, src.mesh.clone(), t);
+                            let o = self.scene.get_mut(nid).unwrap();
+                            o.material = src.material.clone();
+                            o.smooth = src.smooth;
+                            o.modifiers = src.modifiers.clone();
+                            new_ids.push(nid);
+                        }
+                    }
+                    if let Some(&last) = new_ids.last() {
+                        self.scene.selected = new_ids.iter().copied().collect();
+                        self.scene.active = Some(last);
+                    }
+                }
+            }
+            OpKind::Spin { steps, angle } => {
+                // Revolve selected edges (or all if none) around the object's local Z axis.
+                let sel = self.edit_sel.clone();
+                if let Some(o) = self.scene.active_object_mut() {
+                    let edges: Vec<(u32, u32)> = o
+                        .mesh
+                        .edges()
+                        .into_iter()
+                        .filter(|(a, b)| sel.contains(a) && sel.contains(b))
+                        .collect();
+                    let steps = (*steps).max(1);
+                    let full = (angle.abs() - 360.0).abs() < 1e-3;
+                    let rings = if full { steps } else { steps + 1 };
+                    let verts: Vec<u32> = {
+                        let mut v: Vec<u32> = sel.iter().copied().collect();
+                        v.sort();
+                        v
+                    };
+                    let mut ring_index: Vec<HashMap<u32, u32>> = Vec::new();
+                    let mut first = HashMap::new();
+                    for &v in &verts {
+                        first.insert(v, v);
+                    }
+                    ring_index.push(first);
+                    for r in 1..rings {
+                        let q =
+                            Quat::from_rotation_z((angle * r as f32 / steps as f32).to_radians());
+                        let mut map = HashMap::new();
+                        for &v in &verts {
+                            o.mesh.positions.push(q * o.mesh.positions[v as usize]);
+                            map.insert(v, o.mesh.positions.len() as u32 - 1);
+                        }
+                        ring_index.push(map);
+                    }
+                    for r in 0..steps as usize {
+                        let a_ring = &ring_index[r];
+                        let b_ring = &ring_index[(r + 1) % rings as usize];
+                        for &(a, b) in &edges {
+                            o.mesh
+                                .faces
+                                .push(vec![a_ring[&a], a_ring[&b], b_ring[&b], b_ring[&a]]);
+                        }
+                    }
+                    if full {
+                        o.mesh.merge_by_distance(1e-5);
+                    }
+                    o.mesh.recalculate_normals();
+                    self.edit_sel.clear();
+                }
+            }
+        }
+    }
+
+    fn select_mode_fixup_after_extrude(&mut self) {
+        if self.tool == Tool::Select || self.tool == Tool::Box {
+            self.tool = Tool::Move;
+        }
+    }
+
+    /// Runs a simple (non-adjustable) edit on the active mesh with undo.
+    fn mesh_edit(&mut self, label: &str, f: impl FnOnce(&mut Mesh, &mut HashSet<u32>, Vec3)) {
+        if self.scene.active_object().is_none() {
+            return;
+        }
+        self.push_undo();
+        let view_dir = self.camera.forward();
+        let mut sel = std::mem::take(&mut self.edit_sel);
+        if let Some(o) = self.scene.active_object_mut() {
+            f(&mut o.mesh, &mut sel, view_dir);
+            let n = o.mesh.positions.len() as u32;
+            sel.retain(|&i| i < n);
+        }
+        self.edit_sel = sel;
+        self.last_op = None;
+        self.status = label.to_string();
+    }
+
+    fn object_edit(&mut self, label: &str, f: impl FnOnce(&mut Scene)) {
+        self.push_undo();
+        f(&mut self.scene);
+        self.last_op = None;
+        self.status = label.to_string();
+    }
+
+    fn add_primitive(&mut self, kind: Primitive) {
+        let loc = Vec3::new(self.camera.target.x, self.camera.target.y, 0.0);
+        let loc = Vec3::new(
+            snap(loc.x, 0.5),
+            snap(loc.y, 0.5),
+            if kind == Primitive::Plane { 0.0 } else { 1.0 },
+        );
+        self.run_op(OpKind::Add(PrimitiveParams::new(kind, loc)));
+    }
+
+    fn toggle_edit_mode(&mut self) {
+        match self.mode {
+            Mode::Object => {
+                if let Some(a) = self.scene.active {
+                    self.scene.selected.insert(a);
+                    self.mode = Mode::Edit;
+                    self.edit_sel.clear();
+                    self.last_op = None;
+                    self.status =
+                        "Edit Mode: tap vertices, edges or faces. Use the gizmo to move them."
+                            .into();
+                } else {
+                    self.status = "Select an object first.".into();
+                }
+            }
+            Mode::Edit => {
+                self.mode = Mode::Object;
+                self.last_op = None;
+                self.status = "Object Mode".into();
+            }
+        }
+        self.drag = None;
+    }
+
+    fn delete(&mut self) {
+        match self.mode {
+            Mode::Object => {
+                if !self.scene.selected.is_empty() {
+                    self.object_edit("Deleted", |s| s.delete_selected());
+                }
+            }
+            Mode::Edit => {
+                let faces = self.select_mode == SelectMode::Face;
+                self.mesh_edit("Deleted", |m, sel, _| {
+                    if faces {
+                        m.delete_faces(sel);
+                    } else {
+                        m.delete_vertices(sel);
+                    }
+                    sel.clear();
+                });
+            }
+        }
+    }
+
+    fn duplicate(&mut self) {
+        match self.mode {
+            Mode::Object => {
+                if !self.scene.selected.is_empty() {
+                    self.run_op(OpKind::Array {
+                        count: 1,
+                        offset: Vec3::new(2.5, 0.0, 0.0),
+                    });
+                }
+            }
+            Mode::Edit => self.run_op(OpKind::Array {
+                count: 1,
+                offset: Vec3::new(0.0, 0.0, 0.5),
+            }),
+        }
+    }
+
+    fn select_all(&mut self, action: i32) {
+        match self.mode {
+            Mode::Object => {
+                let all: HashSet<u64> = self
+                    .scene
+                    .objects
+                    .iter()
+                    .filter(|o| o.visible)
+                    .map(|o| o.id)
+                    .collect();
+                self.scene.selected = match action {
+                    0 => HashSet::new(),
+                    1 => all,
+                    _ => all.difference(&self.scene.selected).copied().collect(),
+                };
+            }
+            Mode::Edit => {
+                let n = self
+                    .scene
+                    .active_object()
+                    .map_or(0, |o| o.mesh.positions.len() as u32);
+                let all: HashSet<u32> = (0..n).collect();
+                self.edit_sel = match action {
+                    0 => HashSet::new(),
+                    1 => all,
+                    _ => all.difference(&self.edit_sel).copied().collect(),
+                };
+            }
+        }
+    }
+
+    fn select_linked(&mut self) {
+        let Some(o) = self.scene.active_object() else {
+            return;
+        };
+        let mut adj: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (a, b) in o.mesh.edges() {
+            adj.entry(a).or_default().push(b);
+            adj.entry(b).or_default().push(a);
+        }
+        let mut stack: Vec<u32> = self.edit_sel.iter().copied().collect();
+        while let Some(v) = stack.pop() {
+            for &n in adj.get(&v).map(|v| v.as_slice()).unwrap_or(&[]) {
+                if self.edit_sel.insert(n) {
+                    stack.push(n);
+                }
+            }
+        }
+    }
+
+    fn frame_selected(&mut self) {
+        let mut pts: Vec<Vec3> = Vec::new();
+        let mut radius = 1.0f32;
+        match self.mode {
+            Mode::Edit => {
+                if let Some(o) = self.scene.active_object() {
+                    let m = o.transform.matrix();
+                    let sel: Vec<Vec3> = if self.edit_sel.is_empty() {
+                        o.mesh
+                            .positions
+                            .iter()
+                            .map(|&p| m.transform_point3(p))
+                            .collect()
+                    } else {
+                        self.edit_sel
+                            .iter()
+                            .map(|&i| m.transform_point3(o.mesh.positions[i as usize]))
+                            .collect()
+                    };
+                    pts = sel;
+                }
+            }
+            Mode::Object => {
+                let objs: Vec<&Object> = if self.scene.selected.is_empty() {
+                    self.scene.objects.iter().collect()
+                } else {
+                    self.scene
+                        .objects
+                        .iter()
+                        .filter(|o| self.scene.selected.contains(&o.id))
+                        .collect()
+                };
+                for o in objs {
+                    pts.push(o.world_center());
+                    radius = radius.max(o.world_radius());
+                }
+            }
+        }
+        if pts.is_empty() {
+            self.camera.target = Vec3::ZERO;
+            return;
+        }
+        let c = pts.iter().sum::<Vec3>() / pts.len() as f32;
+        for p in &pts {
+            radius = radius.max(p.distance(c));
+        }
+        self.camera.target = c;
+        self.camera.distance = (radius * 2.0 / (self.camera.fov_y * 0.5).tan()).max(1.0);
+    }
+
+    // ------------------------------------------------------------------
+    // Files
+
+    fn save_project(&mut self) {
+        let file = ProjectFile {
+            format: "polyforge".into(),
+            version: 1,
+            scene: self.scene.clone(),
+            camera: self.camera.clone(),
+        };
+        match serde_json::to_vec(&file) {
+            Ok(bytes) => {
+                self.status = io::save_file("scene.polyforge.json", &bytes).unwrap_or_else(|e| e);
+            }
+            Err(e) => self.status = format!("Save failed: {e}"),
+        }
+    }
+
+    fn export_obj(&mut self, only_selected: bool) {
+        let text = self.scene.to_obj(only_selected);
+        self.status = io::save_file("model.obj", text.as_bytes()).unwrap_or_else(|e| e);
+    }
+
+    fn handle_incoming_files(&mut self, ctx: &egui::Context) {
+        #[allow(unused_mut)]
+        let mut files: Vec<(String, Vec<u8>)> = self.inbox.borrow_mut().drain(..).collect();
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        for f in dropped {
+            let name = f
+                .path()
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            #[cfg(not(target_arch = "wasm32"))]
+            match f.bytes() {
+                Ok(bytes) => files.push((name, bytes)),
+                Err(e) => self.status = format!("Could not read {name}: {e}"),
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let inbox = self.inbox.clone();
+                let ctx = ctx.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Ok(bytes) = f.bytes_async().await {
+                        inbox.borrow_mut().push((name, bytes));
+                        ctx.request_repaint();
+                    }
+                });
+            }
+        }
+        for (name, bytes) in files {
+            let lower = name.to_lowercase();
+            if lower.ends_with(".obj") {
+                let text = String::from_utf8_lossy(&bytes);
+                let parts = Mesh::parse_obj(&text);
+                if parts.is_empty() {
+                    self.status = format!("No geometry found in {name}");
+                    continue;
+                }
+                self.push_undo();
+                if self.mode == Mode::Edit {
+                    self.mode = Mode::Object;
+                }
+                self.scene.deselect_all();
+                for (oname, mesh) in parts {
+                    let id = self.scene.add(&oname, mesh, Transform::default());
+                    self.scene.selected.insert(id);
+                    self.scene.active = Some(id);
+                }
+                self.status = format!("Imported {name}");
+                self.frame_selected();
+            } else {
+                match serde_json::from_slice::<ProjectFile>(&bytes) {
+                    Ok(p) => {
+                        self.push_undo();
+                        self.scene = p.scene;
+                        self.camera = p.camera;
+                        self.mode = Mode::Object;
+                        self.edit_sel.clear();
+                        self.status = format!("Opened {name}");
+                    }
+                    Err(e) => self.status = format!("Could not open {name}: {e}"),
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Picking
+
+    fn cached(&mut self, id: u64) -> Option<&CachedMesh> {
+        let o = self.scene.get(id)?;
+        let key = hash_object(o);
+        let stale = self.cache.get(&id).is_none_or(|c| c.key != key);
+        if stale {
+            let evaluated = o.evaluated_mesh();
+            let gpu = MeshGpuData::build(&evaluated, o.smooth);
+            self.cache.insert(
+                id,
+                CachedMesh {
+                    key,
+                    evaluated: Arc::new(evaluated),
+                    gpu: Arc::new(gpu),
+                },
+            );
+        }
+        self.cache.get(&id)
+    }
+
+    fn pick_object(&mut self, view: &ViewInfo, screen: Vec2) -> Option<u64> {
+        let (origin, dir) = view.ray(screen);
+        let mut best: Option<(f32, u64)> = None;
+        let ids: Vec<(u64, Mat4)> = self
+            .scene
+            .objects
+            .iter()
+            .filter(|o| o.visible)
+            .map(|o| (o.id, o.transform.matrix()))
+            .collect();
+        for (id, m) in ids {
+            let inv = m.inverse();
+            let lo = inv.transform_point3(origin);
+            let ld = inv.transform_vector3(dir);
+            let Some(c) = self.cached(id) else { continue };
+            if let Some((t, _)) = c.evaluated.raycast(lo, ld) {
+                let world = m.transform_point3(lo + ld * t);
+                let d = world.distance(origin);
+                if best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, id));
+                }
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    /// Whether a world point on the edited mesh is visible from the camera (not hidden behind it).
+    fn visible_in_edit(&self, view: &ViewInfo, world: Vec3) -> bool {
+        if self.settings.xray || self.settings.wireframe {
+            return true;
+        }
+        let Some(o) = self.scene.active_object() else {
+            return true;
+        };
+        let m = o.transform.matrix();
+        let inv = m.inverse();
+        let screen = match view.project(world) {
+            Some(s) => s,
+            None => return false,
+        };
+        let (origin, dir) = view.ray(screen);
+        let lo = inv.transform_point3(origin);
+        let ld = inv.transform_vector3(dir);
+        match o.mesh.raycast(lo, ld) {
+            Some((t, _)) => {
+                let hit = m.transform_point3(lo + ld * t);
+                let d_hit = hit.distance(origin);
+                let d_pt = world.distance(origin);
+                d_hit >= d_pt - 1e-3 * d_pt.max(1.0)
+            }
+            None => true,
+        }
+    }
+
+    fn pick_edit(&mut self, view: &ViewInfo, screen: Vec2) -> Option<Vec<u32>> {
+        let o = self.scene.active_object()?;
+        let m = o.transform.matrix();
+        let world: Vec<Vec3> = o
+            .mesh
+            .positions
+            .iter()
+            .map(|&p| m.transform_point3(p))
+            .collect();
+        match self.select_mode {
+            SelectMode::Vertex => {
+                let mut cands: Vec<(f32, u32)> = world
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &w)| {
+                        let s = view.project(w)?;
+                        let d = s.distance(screen);
+                        (d < 28.0).then_some((d, i as u32))
+                    })
+                    .collect();
+                cands.sort_by(|a, b| a.0.total_cmp(&b.0));
+                cands
+                    .into_iter()
+                    .find(|&(_, i)| self.visible_in_edit(view, world[i as usize]))
+                    .map(|(_, i)| vec![i])
+            }
+            SelectMode::Edge => {
+                let edges = o.mesh.edges();
+                let mut cands: Vec<(f32, (u32, u32))> = edges
+                    .into_iter()
+                    .filter_map(|(a, b)| {
+                        let sa = view.project(world[a as usize])?;
+                        let sb = view.project(world[b as usize])?;
+                        let d = dist_to_segment(screen, sa, sb);
+                        (d < 22.0).then_some((d, (a, b)))
+                    })
+                    .collect();
+                cands.sort_by(|a, b| a.0.total_cmp(&b.0));
+                cands
+                    .into_iter()
+                    .find(|&(_, (a, b))| {
+                        self.visible_in_edit(view, (world[a as usize] + world[b as usize]) * 0.5)
+                    })
+                    .map(|(_, (a, b))| vec![a, b])
+            }
+            SelectMode::Face => {
+                let (origin, dir) = view.ray(screen);
+                let inv = m.inverse();
+                let (_, f) = o
+                    .mesh
+                    .raycast(inv.transform_point3(origin), inv.transform_vector3(dir))?;
+                Some(o.mesh.faces[f].clone())
+            }
+        }
+    }
+
+    fn handle_tap(&mut self, view: &ViewInfo, screen: Vec2, shift: bool) {
+        let extend = shift || self.settings.extend;
+        match self.mode {
+            Mode::Object => {
+                let hit = self.pick_object(view, screen);
+                match hit {
+                    Some(id) => {
+                        if extend {
+                            if self.scene.selected.contains(&id) && self.scene.active == Some(id) {
+                                self.scene.selected.remove(&id);
+                            } else {
+                                self.scene.selected.insert(id);
+                                self.scene.active = Some(id);
+                            }
+                        } else {
+                            self.scene.select_only(id);
+                        }
+                        let name = self
+                            .scene
+                            .get(id)
+                            .map(|o| o.name.clone())
+                            .unwrap_or_default();
+                        self.status = format!("Selected {name}");
+                    }
+                    None => {
+                        if !extend {
+                            self.scene.deselect_all();
+                        }
+                    }
+                }
+            }
+            Mode::Edit => match self.pick_edit(view, screen) {
+                Some(verts) => {
+                    let all_selected = verts.iter().all(|v| self.edit_sel.contains(v));
+                    if extend {
+                        if all_selected {
+                            for v in &verts {
+                                self.edit_sel.remove(v);
+                            }
+                        } else {
+                            self.edit_sel.extend(verts);
+                        }
+                    } else {
+                        self.edit_sel = verts.into_iter().collect();
+                    }
+                }
+                None => {
+                    if !extend {
+                        self.edit_sel.clear();
+                    }
+                }
+            },
+        }
+    }
+
+    fn box_select(&mut self, view: &ViewInfo, rect: Rect, shift: bool) {
+        let extend = shift || self.settings.extend;
+        let inside = |p: Option<Vec2>| p.is_some_and(|p| rect.contains(to_pos(p)));
+        match self.mode {
+            Mode::Object => {
+                if !extend {
+                    self.scene.selected.clear();
+                }
+                let hits: Vec<u64> = self
+                    .scene
+                    .objects
+                    .iter()
+                    .filter(|o| o.visible && inside(view.project(o.world_center())))
+                    .map(|o| o.id)
+                    .collect();
+                if let Some(&last) = hits.last() {
+                    self.scene.active = Some(last);
+                }
+                self.scene.selected.extend(hits);
+            }
+            Mode::Edit => {
+                let Some(o) = self.scene.active_object() else {
+                    return;
+                };
+                let m = o.transform.matrix();
+                let world: Vec<Vec3> = o
+                    .mesh
+                    .positions
+                    .iter()
+                    .map(|&p| m.transform_point3(p))
+                    .collect();
+                let mut hits: Vec<u32> = Vec::new();
+                match self.select_mode {
+                    SelectMode::Face => {
+                        for f in 0..o.mesh.faces.len() {
+                            let c = m.transform_point3(o.mesh.face_center(f));
+                            if inside(view.project(c)) && self.visible_in_edit(view, c) {
+                                hits.extend(o.mesh.faces[f].iter().copied());
+                            }
+                        }
+                    }
+                    _ => {
+                        for (i, &w) in world.iter().enumerate() {
+                            if inside(view.project(w)) && self.visible_in_edit(view, w) {
+                                hits.push(i as u32);
+                            }
+                        }
+                    }
+                }
+                if !extend {
+                    self.edit_sel.clear();
+                }
+                self.edit_sel.extend(hits);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Transform gizmo
+
+    fn pivot(&self) -> Option<Vec3> {
+        match self.mode {
+            Mode::Object => self.scene.selection_center(),
+            Mode::Edit => {
+                let o = self.scene.active_object()?;
+                if self.edit_sel.is_empty() {
+                    return None;
+                }
+                let m = o.transform.matrix();
+                let sum: Vec3 = self
+                    .edit_sel
+                    .iter()
+                    .map(|&i| m.transform_point3(o.mesh.positions[i as usize]))
+                    .sum();
+                Some(sum / self.edit_sel.len() as f32)
+            }
+        }
+    }
+
+    fn gizmo_handles(&self, view: &ViewInfo) -> Option<(Vec2, [Option<Vec2>; 3])> {
+        if !matches!(self.tool, Tool::Move | Tool::Rotate | Tool::Scale) {
+            return None;
+        }
+        let pivot = self.pivot()?;
+        let c = view.project(pivot)?;
+        let len = GIZMO_LEN * view.units_per_point(pivot);
+        let mut ends = [None; 3];
+        for (k, end) in ends.iter_mut().enumerate() {
+            let axis = Vec3::AXES[k];
+            if let Some(e) = view.project(pivot + axis * len) {
+                // Hide axes pointing almost straight at the camera (degenerate on screen).
+                if e.distance(c) > 12.0 {
+                    *end = Some(e);
+                }
+            }
+        }
+        Some((c, ends))
+    }
+
+    fn hit_gizmo(&self, view: &ViewInfo, p: Vec2) -> Option<Handle> {
+        let (c, ends) = self.gizmo_handles(view)?;
+        let mut best: Option<(f32, Handle)> = None;
+        if p.distance(c) < HANDLE_HIT {
+            best = Some((p.distance(c) * 0.8, Handle::Center));
+        }
+        for (k, e) in ends.iter().enumerate() {
+            let Some(e) = *e else { continue };
+            // Measure from beyond the center circle to slightly past the tip.
+            let dir = (e - c).normalize_or_zero();
+            let d = dist_to_segment(p, c + dir * 14.0, e + dir * 14.0);
+            if d < HANDLE_HIT && best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, Handle::Axis(k)));
+            }
+        }
+        best.map(|(_, h)| h)
+    }
+
+    fn begin_transform(&mut self, handle: Handle, start: Vec2) -> bool {
+        let Some(pivot) = self.pivot() else {
+            return false;
+        };
+        let targets = match self.mode {
+            Mode::Object => Targets::Objects(
+                self.scene
+                    .objects
+                    .iter()
+                    .filter(|o| self.scene.selected.contains(&o.id))
+                    .map(|o| (o.id, o.transform.clone()))
+                    .collect(),
+            ),
+            Mode::Edit => {
+                let Some(o) = self.scene.active_object() else {
+                    return false;
+                };
+                let model = o.transform.matrix();
+                let mut verts: Vec<u32> = self.edit_sel.iter().copied().collect();
+                verts.sort();
+                Targets::Verts {
+                    inv: model.inverse(),
+                    start: verts
+                        .into_iter()
+                        .map(|i| (i, model.transform_point3(o.mesh.positions[i as usize])))
+                        .collect(),
+                }
+            }
+        };
+        self.push_undo();
+        self.last_op = None;
+        self.drag = Some(Drag::Transform(TransformDrag {
+            tool: self.tool,
+            handle,
+            pivot,
+            start_pointer: start,
+            prev_angle: 0.0,
+            total_angle: 0.0,
+            targets,
+        }));
+        true
+    }
+
+    fn update_transform(&mut self, view: &ViewInfo, pointer: Vec2, fine: bool, force_snap: bool) {
+        let Some(Drag::Transform(td)) = &mut self.drag else {
+            return;
+        };
+        let snap_on = self.settings.snap || force_snap;
+        let c = view.project(td.pivot).unwrap_or(td.start_pointer);
+        let d = pointer - td.start_pointer;
+        let speed = if fine { 0.2 } else { 1.0 };
+        let eye_dir = (view.eye - td.pivot).normalize_or_zero();
+
+        // Build a world-space mapping function p -> p'.
+        enum Op {
+            Translate(Vec3),
+            Rotate(Quat),
+            Scale(Vec3),
+        }
+        let op = match td.tool {
+            Tool::Move => {
+                let delta = match td.handle {
+                    Handle::Axis(k) => {
+                        let axis = Vec3::AXES[k];
+                        let a = view.project(td.pivot).unwrap_or(c);
+                        let b = view.project(td.pivot + axis).unwrap_or(c + Vec2::X);
+                        let sv = b - a;
+                        let mut amount = d.dot(sv) / sv.length_squared().max(1e-6) * speed;
+                        if snap_on {
+                            amount = snap(amount, self.settings.move_step);
+                        }
+                        axis * amount
+                    }
+                    Handle::Center => {
+                        let mut w = view.screen_delta_to_world(td.pivot, d * speed);
+                        if snap_on {
+                            w = Vec3::new(
+                                snap(w.x, self.settings.move_step),
+                                snap(w.y, self.settings.move_step),
+                                snap(w.z, self.settings.move_step),
+                            );
+                        }
+                        w
+                    }
+                };
+                Op::Translate(delta)
+            }
+            Tool::Rotate => {
+                let (axis, sign) = match td.handle {
+                    Handle::Axis(k) => {
+                        let a = Vec3::AXES[k];
+                        (a, if a.dot(eye_dir) >= 0.0 { 1.0 } else { -1.0 })
+                    }
+                    Handle::Center => (-view.forward, 1.0),
+                };
+                let v = pointer - c;
+                let angle = (-v.y).atan2(v.x);
+                if td.prev_angle == 0.0 && td.total_angle == 0.0 {
+                    let s = td.start_pointer - c;
+                    td.prev_angle = (-s.y).atan2(s.x);
+                }
+                let mut da = angle - td.prev_angle;
+                if da > std::f32::consts::PI {
+                    da -= std::f32::consts::TAU;
+                } else if da < -std::f32::consts::PI {
+                    da += std::f32::consts::TAU;
+                }
+                td.prev_angle = angle;
+                td.total_angle += da * speed;
+                let mut total = td.total_angle;
+                if snap_on {
+                    total = snap(total.to_degrees(), self.settings.rotate_step).to_radians();
+                }
+                self.status = format!("Rotate {:.1}°", total.to_degrees() * sign);
+                Op::Rotate(Quat::from_axis_angle(axis, total * sign))
+            }
+            Tool::Scale => {
+                let r0 = (td.start_pointer - c).length().max(8.0);
+                let r1 = (pointer - c).length();
+                let mut f = 1.0 + (r1 / r0 - 1.0) * speed;
+                if snap_on {
+                    f = snap(f, 0.1);
+                }
+                f = if f.abs() < 1e-3 { 1e-3 } else { f };
+                self.status = format!("Scale {f:.3}");
+                Op::Scale(match td.handle {
+                    Handle::Axis(k) => {
+                        let mut s = Vec3::ONE;
+                        s[k] = f;
+                        s
+                    }
+                    Handle::Center => Vec3::splat(f),
+                })
+            }
+            _ => return,
+        };
+        if let Op::Translate(t) = &op {
+            self.status = format!("Move  X {:.3}  Y {:.3}  Z {:.3}", t.x, t.y, t.z);
+        }
+        let pivot = td.pivot;
+        let map_point = |p: Vec3| -> Vec3 {
+            match &op {
+                Op::Translate(t) => p + *t,
+                Op::Rotate(q) => pivot + *q * (p - pivot),
+                Op::Scale(s) => pivot + (p - pivot) * *s,
+            }
+        };
+        match td.targets.clone() {
+            Targets::Objects(list) => {
+                for (id, start) in list {
+                    let Some(o) = self.scene.get_mut(id) else {
+                        continue;
+                    };
+                    o.transform.location = map_point(start.location);
+                    match &op {
+                        Op::Rotate(q) => o.transform.rotation = (*q * start.rotation).normalize(),
+                        Op::Scale(s) => {
+                            // Apply world-axis scale on the object's closest local axes.
+                            let mut scale = start.scale;
+                            for k in 0..3 {
+                                if (s[k] - 1.0).abs() < 1e-6 {
+                                    continue;
+                                }
+                                let world_axis = Vec3::AXES[k];
+                                let best = (0..3)
+                                    .max_by(|&a, &b| {
+                                        (start.rotation * Vec3::AXES[a])
+                                            .dot(world_axis)
+                                            .abs()
+                                            .total_cmp(
+                                                &(start.rotation * Vec3::AXES[b])
+                                                    .dot(world_axis)
+                                                    .abs(),
+                                            )
+                                    })
+                                    .unwrap();
+                                scale[best] *= s[k];
+                            }
+                            o.transform.scale = scale;
+                        }
+                        Op::Translate(_) => {}
+                    }
+                }
+            }
+            Targets::Verts { inv, start, .. } => {
+                if let Some(o) = self.scene.active_object_mut() {
+                    for (i, w) in start {
+                        if let Some(p) = o.mesh.positions.get_mut(i as usize) {
+                            *p = inv.transform_point3(map_point(w));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn cancel_transform(&mut self) {
+        if let Some(Drag::Transform(_)) = self.drag {
+            self.drag = None;
+            if let Some(s) = self.undo.pop_back() {
+                self.restore(s);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Keyboard
+
+    fn handle_keys(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        use egui::Key;
+        let (pressed, mods) = ctx.input(|i| {
+            let keys: Vec<Key> = i
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    } => Some(*key),
+                    _ => None,
+                })
+                .collect();
+            (keys, i.modifiers)
+        });
+        for key in pressed {
+            match key {
+                Key::Z if mods.command && mods.shift => self.do_redo(),
+                Key::Z if mods.command => self.do_undo(),
+                Key::Y if mods.command => self.do_redo(),
+                Key::S if mods.command => self.save_project(),
+                Key::Tab => self.toggle_edit_mode(),
+                Key::W => self.tool = Tool::Select,
+                Key::B => self.tool = Tool::Box,
+                Key::G => self.tool = Tool::Move,
+                Key::R => self.tool = Tool::Rotate,
+                Key::S => self.tool = Tool::Scale,
+                Key::A if mods.alt => self.select_all(0),
+                Key::A => self.select_all(1),
+                Key::I if mods.command => self.select_all(2),
+                Key::X | Key::Delete | Key::Backspace => self.delete(),
+                Key::D if mods.shift => self.duplicate(),
+                Key::F | Key::Period => self.frame_selected(),
+                Key::Home => {
+                    let saved = self.scene.selected.clone();
+                    self.scene.selected.clear();
+                    let m = self.mode;
+                    self.mode = Mode::Object;
+                    self.frame_selected();
+                    self.mode = m;
+                    self.scene.selected = saved;
+                }
+                Key::Escape => self.cancel_transform(),
+                Key::Num1 if self.mode == Mode::Edit => self.select_mode = SelectMode::Vertex,
+                Key::Num2 if self.mode == Mode::Edit => self.select_mode = SelectMode::Edge,
+                Key::Num3 if self.mode == Mode::Edit => self.select_mode = SelectMode::Face,
+                Key::E if self.mode == Mode::Edit => self.run_op(OpKind::Extrude { distance: 0.5 }),
+                Key::I if self.mode == Mode::Edit => self.run_op(OpKind::Inset {
+                    thickness: 0.25,
+                    depth: 0.0,
+                }),
+                Key::L if self.mode == Mode::Edit => self.select_linked(),
+                Key::M if self.mode == Mode::Edit => {
+                    self.mesh_edit("Merged at center", |m, sel, _| {
+                        if let Some(v) = m.merge_at_center(sel) {
+                            *sel = [v].into_iter().collect();
+                        }
+                    })
+                }
+                Key::H => self.settings.xray = !self.settings.xray,
+                _ => {}
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // UI
+
+    fn header(&mut self, ui: &mut egui::Ui) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.label(
+                egui::RichText::new("◆ Polyforge")
+                    .strong()
+                    .color(Color32::from_rgb(255, 160, 60)),
+            );
+            ui.menu_button("File", |ui| {
+                if ui.button("New scene").clicked() {
+                    self.push_undo();
+                    self.scene = Scene::starter();
+                    self.mode = Mode::Object;
+                    self.edit_sel.clear();
+                    self.last_op = None;
+                    ui.close();
+                }
+                if ui.button("Open project…").clicked() {
+                    io::open_file(&self.inbox, &["json"], ui.ctx());
+                    ui.close();
+                }
+                if ui.button("Save project").clicked() {
+                    self.save_project();
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Import OBJ…").clicked() {
+                    io::open_file(&self.inbox, &["obj"], ui.ctx());
+                    ui.close();
+                }
+                if ui.button("Export OBJ (all)").clicked() {
+                    self.export_obj(false);
+                    ui.close();
+                }
+                if ui.button("Export OBJ (selected)").clicked() {
+                    self.export_obj(true);
+                    ui.close();
+                }
+            });
+            ui.menu_button("Edit", |ui| {
+                if ui
+                    .add_enabled(!self.undo.is_empty(), egui::Button::new("Undo"))
+                    .clicked()
+                {
+                    self.do_undo();
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(!self.redo.is_empty(), egui::Button::new("Redo"))
+                    .clicked()
+                {
+                    self.do_redo();
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Select all").clicked() {
+                    self.select_all(1);
+                    ui.close();
+                }
+                if ui.button("Select none").clicked() {
+                    self.select_all(0);
+                    ui.close();
+                }
+                if ui.button("Invert selection").clicked() {
+                    self.select_all(2);
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Duplicate").clicked() {
+                    self.duplicate();
+                    ui.close();
+                }
+                if ui.button("Delete").clicked() {
+                    self.delete();
+                    ui.close();
+                }
+            });
+            ui.menu_button("Add", |ui| {
+                for p in Primitive::ALL {
+                    if ui.button(p.name()).clicked() {
+                        self.add_primitive(p);
+                        ui.close();
+                    }
+                }
+            });
+            if self.mode == Mode::Object {
+                ui.menu_button("Object", |ui| self.object_menu(ui));
+            } else {
+                ui.menu_button("Mesh", |ui| self.mesh_menu(ui));
+                ui.menu_button("Select", |ui| {
+                    if ui.button("Select linked").clicked() {
+                        self.select_linked();
+                        ui.close();
+                    }
+                    if ui.button("Select all").clicked() {
+                        self.select_all(1);
+                        ui.close();
+                    }
+                    if ui.button("Invert").clicked() {
+                        self.select_all(2);
+                        ui.close();
+                    }
+                });
+            }
+            ui.menu_button("View", |ui| {
+                ui.checkbox(&mut self.settings.grid, "Floor grid");
+                ui.checkbox(&mut self.settings.xray, "X-ray (see through)");
+                ui.checkbox(&mut self.settings.wireframe, "Wireframe shading");
+                ui.checkbox(&mut self.camera.ortho, "Orthographic");
+                ui.checkbox(&mut self.settings.show_tools, "Toolbar");
+                ui.checkbox(&mut self.settings.show_props, "Properties panel");
+                ui.separator();
+                ui.label("Interface size");
+                ui.add(egui::Slider::new(&mut self.settings.ui_scale, 0.75..=1.6).step_by(0.05));
+                ui.separator();
+                if ui.button("Frame selected").clicked() {
+                    self.frame_selected();
+                    ui.close();
+                }
+                if ui.button("Reset view").clicked() {
+                    self.camera = Camera::default();
+                    ui.close();
+                }
+            });
+            ui.menu_button("Help", |ui| {
+                if ui.button("Touch & keyboard controls").clicked() {
+                    self.show_help = true;
+                    ui.close();
+                }
+                if ui.button("About").clicked() {
+                    self.show_about = true;
+                    ui.close();
+                }
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            let mut mode = self.mode;
+            ui.selectable_value(&mut mode, Mode::Object, "Object Mode");
+            ui.selectable_value(&mut mode, Mode::Edit, "Edit Mode");
+            if mode != self.mode {
+                self.toggle_edit_mode();
+            }
+            if self.mode == Mode::Edit {
+                ui.separator();
+                ui.selectable_value(&mut self.select_mode, SelectMode::Vertex, "Vertex");
+                ui.selectable_value(&mut self.select_mode, SelectMode::Edge, "Edge");
+                ui.selectable_value(&mut self.select_mode, SelectMode::Face, "Face");
+            }
+            ui.separator();
+            if ui
+                .add_enabled(!self.undo.is_empty(), egui::Button::new("⟲ Undo"))
+                .clicked()
+            {
+                self.do_undo();
+            }
+            if ui
+                .add_enabled(!self.redo.is_empty(), egui::Button::new("⟳ Redo"))
+                .clicked()
+            {
+                self.do_redo();
+            }
+            ui.separator();
+            ui.toggle_value(&mut self.settings.extend, "＋ Multi-select")
+                .on_hover_text("Taps add to / remove from the selection (like holding Shift)");
+            ui.toggle_value(&mut self.settings.snap, "Snap")
+                .on_hover_text("Move, rotate and scale in steps");
+            ui.toggle_value(&mut self.settings.xray, "X-ray");
+            ui.toggle_value(&mut self.settings.wireframe, "Wire");
+        });
+    }
+
+    fn object_menu(&mut self, ui: &mut egui::Ui) {
+        let has_sel = !self.scene.selected.is_empty();
+        if ui
+            .add_enabled(has_sel, egui::Button::new("Shade smooth"))
+            .clicked()
+        {
+            let sel = self.scene.selected.clone();
+            self.object_edit("Shade smooth", |s| {
+                s.objects
+                    .iter_mut()
+                    .filter(|o| sel.contains(&o.id))
+                    .for_each(|o| o.smooth = true)
+            });
+            ui.close();
+        }
+        if ui
+            .add_enabled(has_sel, egui::Button::new("Shade flat"))
+            .clicked()
+        {
+            let sel = self.scene.selected.clone();
+            self.object_edit("Shade flat", |s| {
+                s.objects
+                    .iter_mut()
+                    .filter(|o| sel.contains(&o.id))
+                    .for_each(|o| o.smooth = false)
+            });
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .add_enabled(has_sel, egui::Button::new("Duplicate"))
+            .clicked()
+        {
+            self.duplicate();
+            ui.close();
+        }
+        if ui
+            .add_enabled(has_sel, egui::Button::new("Array…"))
+            .clicked()
+        {
+            self.run_op(OpKind::Array {
+                count: 3,
+                offset: Vec3::new(2.5, 0.0, 0.0),
+            });
+            ui.close();
+        }
+        if ui
+            .add_enabled(
+                self.scene.selected.len() > 1,
+                egui::Button::new("Join into active"),
+            )
+            .clicked()
+        {
+            self.object_edit("Joined", |s| {
+                s.join_selected();
+            });
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .add_enabled(has_sel, egui::Button::new("Apply transform"))
+            .clicked()
+        {
+            let sel = self.scene.selected.clone();
+            self.object_edit("Applied transform", |s| {
+                for o in s.objects.iter_mut().filter(|o| sel.contains(&o.id)) {
+                    let m = o.transform.matrix();
+                    o.mesh.transform(m);
+                    o.transform = Transform::default();
+                }
+            });
+            ui.close();
+        }
+        if ui
+            .add_enabled(has_sel, egui::Button::new("Apply modifiers"))
+            .clicked()
+        {
+            let sel = self.scene.selected.clone();
+            self.object_edit("Applied modifiers", |s| {
+                for o in s.objects.iter_mut().filter(|o| sel.contains(&o.id)) {
+                    o.mesh = o.evaluated_mesh();
+                    o.modifiers = Default::default();
+                }
+            });
+            ui.close();
+        }
+        if ui
+            .add_enabled(has_sel, egui::Button::new("Origin to geometry"))
+            .clicked()
+        {
+            let sel = self.scene.selected.clone();
+            self.object_edit("Origin to geometry", |s| {
+                for o in s.objects.iter_mut().filter(|o| sel.contains(&o.id)) {
+                    if let Some((a, b)) = o.mesh.bounds() {
+                        let c = (a + b) * 0.5;
+                        for p in &mut o.mesh.positions {
+                            *p -= c;
+                        }
+                        let world_c = o.transform.matrix().transform_vector3(c);
+                        o.transform.location += world_c;
+                    }
+                }
+            });
+            ui.close();
+        }
+        if ui
+            .add_enabled(has_sel, egui::Button::new("Clear transform"))
+            .clicked()
+        {
+            let sel = self.scene.selected.clone();
+            self.object_edit("Cleared transform", |s| {
+                for o in s.objects.iter_mut().filter(|o| sel.contains(&o.id)) {
+                    o.transform = Transform::default();
+                }
+            });
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .add_enabled(has_sel, egui::Button::new("Delete"))
+            .clicked()
+        {
+            self.delete();
+            ui.close();
+        }
+    }
+
+    fn mesh_menu(&mut self, ui: &mut egui::Ui) {
+        let mut close = false;
+        if ui.button("Extrude  (E)").clicked() {
+            self.run_op(OpKind::Extrude { distance: 0.5 });
+            close = true;
+        }
+        if ui.button("Inset faces  (I)").clicked() {
+            self.run_op(OpKind::Inset {
+                thickness: 0.25,
+                depth: 0.0,
+            });
+            close = true;
+        }
+        if ui.button("Subdivide").clicked() {
+            self.run_op(OpKind::Subdivide { cuts: 1 });
+            close = true;
+        }
+        if ui.button("Smooth vertices").clicked() {
+            self.run_op(OpKind::Smooth {
+                factor: 0.5,
+                iterations: 1,
+            });
+            close = true;
+        }
+        if ui.button("Spin (around Z)").clicked() {
+            self.run_op(OpKind::Spin {
+                steps: 12,
+                angle: 360.0,
+            });
+            close = true;
+        }
+        if ui.button("Duplicate faces").clicked() {
+            self.duplicate();
+            close = true;
+        }
+        ui.separator();
+        if ui.button("Merge at center  (M)").clicked() {
+            self.mesh_edit("Merged at center", |m, sel, _| {
+                if let Some(v) = m.merge_at_center(sel) {
+                    *sel = [v].into_iter().collect();
+                }
+            });
+            close = true;
+        }
+        if ui.button("Merge by distance").clicked() {
+            self.run_op(OpKind::MergeByDistance { distance: 0.001 });
+            close = true;
+        }
+        if ui.button("Fill (make face)").clicked() {
+            self.mesh_edit("Filled", |m, sel, view| {
+                m.fill(sel, view);
+            });
+            close = true;
+        }
+        if ui.button("Triangulate faces").clicked() {
+            self.mesh_edit("Triangulated", |m, sel, _| m.triangulate(sel));
+            close = true;
+        }
+        ui.separator();
+        if ui.button("Flip normals").clicked() {
+            self.mesh_edit("Flipped normals", |m, sel, _| m.flip_faces(sel));
+            close = true;
+        }
+        if ui.button("Recalculate normals").clicked() {
+            self.mesh_edit("Recalculated normals", |m, _, _| m.recalculate_normals());
+            close = true;
+        }
+        ui.separator();
+        if ui.button("Delete vertices").clicked() {
+            self.mesh_edit("Deleted vertices", |m, sel, _| {
+                m.delete_vertices(sel);
+                sel.clear();
+            });
+            close = true;
+        }
+        if ui.button("Delete faces").clicked() {
+            self.mesh_edit("Deleted faces", |m, sel, _| {
+                m.delete_faces(sel);
+                sel.clear();
+            });
+            close = true;
+        }
+        if close {
+            ui.close();
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        let tools = [
+            (
+                Tool::Select,
+                "☝ Select",
+                "Tap to select. Drag empty space to orbit. (W)",
+            ),
+            (Tool::Box, "⬚ Box", "Drag a rectangle to select. (B)"),
+            (
+                Tool::Move,
+                "✥ Move",
+                "Drag the arrows to move along an axis, the center to move freely. (G)",
+            ),
+            (
+                Tool::Rotate,
+                "⟳ Rotate",
+                "Drag an axis handle to rotate around it, the center to rotate on screen. (R)",
+            ),
+            (
+                Tool::Scale,
+                "⤢ Scale",
+                "Drag a handle to scale along an axis, the center to scale evenly. (S)",
+            ),
+        ];
+        let w = ui.available_width();
+        for (tool, label, tip) in tools {
+            let b =
+                egui::Button::selectable(self.tool == tool, label).min_size(EVec2::new(w, 38.0));
+            if ui.add(b).on_hover_text(tip).clicked() {
+                self.tool = tool;
+            }
+        }
+        ui.separator();
+        let btn = |ui: &mut egui::Ui, text: &str| {
+            ui.add(egui::Button::new(text).min_size(EVec2::new(w, 34.0)))
+        };
+        match self.mode {
+            Mode::Object => {
+                ui.menu_button(egui::RichText::new("＋ Add"), |ui| {
+                    for p in Primitive::ALL {
+                        if ui.button(p.name()).clicked() {
+                            self.add_primitive(p);
+                            ui.close();
+                        }
+                    }
+                });
+                if btn(ui, "Duplicate").clicked() {
+                    self.duplicate();
+                }
+                if btn(ui, "Delete").clicked() {
+                    self.delete();
+                }
+                if btn(ui, "Edit Mode").clicked() {
+                    self.toggle_edit_mode();
+                }
+            }
+            Mode::Edit => {
+                if btn(ui, "Extrude").clicked() {
+                    self.run_op(OpKind::Extrude { distance: 0.5 });
+                }
+                if btn(ui, "Inset").clicked() {
+                    self.run_op(OpKind::Inset {
+                        thickness: 0.25,
+                        depth: 0.0,
+                    });
+                }
+                if btn(ui, "Subdivide").clicked() {
+                    self.run_op(OpKind::Subdivide { cuts: 1 });
+                }
+                if btn(ui, "Merge").clicked() {
+                    self.mesh_edit("Merged at center", |m, sel, _| {
+                        if let Some(v) = m.merge_at_center(sel) {
+                            *sel = [v].into_iter().collect();
+                        }
+                    });
+                }
+                if btn(ui, "Fill").clicked() {
+                    self.mesh_edit("Filled", |m, sel, view| {
+                        m.fill(sel, view);
+                    });
+                }
+                if btn(ui, "Delete").clicked() {
+                    self.delete();
+                }
+                ui.separator();
+                if btn(ui, "Select all").clicked() {
+                    if self.edit_sel.is_empty() {
+                        self.select_all(1);
+                    } else {
+                        self.select_all(0);
+                    }
+                }
+                if btn(ui, "Linked").clicked() {
+                    self.select_linked();
+                }
+                if btn(ui, "Object Mode").clicked() {
+                    self.toggle_edit_mode();
+                }
+            }
+        }
+    }
+
+    fn properties(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::CollapsingHeader::new("Outliner")
+                    .default_open(true)
+                    .show(ui, |ui| self.outliner(ui));
+                let Some(active) = self.scene.active else {
+                    ui.label("No active object.");
+                    return;
+                };
+                if self.scene.get(active).is_none() {
+                    return;
+                }
+                if self.mode == Mode::Edit {
+                    egui::CollapsingHeader::new("Selection")
+                        .default_open(true)
+                        .show(ui, |ui| self.edit_panel(ui));
+                }
+                egui::CollapsingHeader::new("Transform")
+                    .default_open(true)
+                    .show(ui, |ui| self.transform_panel(ui, active));
+                egui::CollapsingHeader::new("Modifiers")
+                    .default_open(true)
+                    .show(ui, |ui| self.modifier_panel(ui, active));
+                egui::CollapsingHeader::new("Material")
+                    .default_open(true)
+                    .show(ui, |ui| self.material_panel(ui, active));
+            });
+    }
+
+    fn outliner(&mut self, ui: &mut egui::Ui) {
+        let mut select: Option<(u64, bool)> = None;
+        let mut toggle_vis: Option<u64> = None;
+        let mut start_rename: Option<u64> = None;
+        let mut finish_rename = false;
+        let ids: Vec<(u64, String, bool)> = self
+            .scene
+            .objects
+            .iter()
+            .map(|o| (o.id, o.name.clone(), o.visible))
+            .collect();
+        for (id, name, visible) in ids {
+            ui.horizontal(|ui| {
+                let eye = if visible { "👁" } else { "–" };
+                if ui
+                    .add(egui::Button::new(eye).min_size(EVec2::new(30.0, 28.0)))
+                    .on_hover_text("Show / hide")
+                    .clicked()
+                {
+                    toggle_vis = Some(id);
+                }
+                if let Some((rid, buf)) = &mut self.rename_buffer {
+                    if *rid == id {
+                        let r = ui.text_edit_singleline(buf);
+                        if r.lost_focus() {
+                            finish_rename = true;
+                        }
+                        r.request_focus();
+                        return;
+                    }
+                }
+                let selected = self.scene.selected.contains(&id);
+                let mut text = egui::RichText::new(&name);
+                if self.scene.active == Some(id) {
+                    text = text.strong();
+                }
+                let r = ui.add(
+                    egui::Button::selectable(selected, text)
+                        .min_size(EVec2::new(ui.available_width() - 4.0, 28.0)),
+                );
+                if r.clicked() {
+                    select = Some((id, ui.input(|i| i.modifiers.shift) || self.settings.extend));
+                }
+                if r.double_clicked() || r.long_touched() {
+                    start_rename = Some(id);
+                }
+            });
+        }
+        if let Some(id) = toggle_vis {
+            self.object_edit("Toggled visibility", |s| {
+                if let Some(o) = s.get_mut(id) {
+                    o.visible = !o.visible;
+                }
+            });
+        }
+        if let Some((id, extend)) = select {
+            if self.mode == Mode::Edit && Some(id) != self.scene.active {
+                self.mode = Mode::Object;
+            }
+            if extend {
+                if !self.scene.selected.insert(id) {
+                    self.scene.selected.remove(&id);
+                } else {
+                    self.scene.active = Some(id);
+                }
+            } else {
+                self.scene.select_only(id);
+            }
+        }
+        if let Some(id) = start_rename {
+            let name = self
+                .scene
+                .get(id)
+                .map(|o| o.name.clone())
+                .unwrap_or_default();
+            self.rename_buffer = Some((id, name));
+        }
+        if finish_rename {
+            if let Some((id, name)) = self.rename_buffer.take() {
+                let name = name.trim().to_string();
+                if !name.is_empty() {
+                    self.object_edit("Renamed", |s| {
+                        if let Some(o) = s.get_mut(id) {
+                            o.name = name;
+                        }
+                    });
+                }
+            }
+        }
+        ui.weak("Double-tap / long-press a name to rename.");
+    }
+
+    fn edit_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(o) = self.scene.active_object() else {
+            return;
+        };
+        let m = o.transform.matrix();
+        let nsel = self.edit_sel.len();
+        let nfaces = o.mesh.selected_faces(&self.edit_sel).len();
+        ui.label(format!("{nsel} vertices, {nfaces} faces selected"));
+        if nsel == 0 {
+            return;
+        }
+        let median: Vec3 = self
+            .edit_sel
+            .iter()
+            .map(|&i| m.transform_point3(o.mesh.positions[i as usize]))
+            .sum::<Vec3>()
+            / nsel as f32;
+        let mut edited = median;
+        ui.label("Median (global)");
+        let mut changed = false;
+        let mut done = false;
+        for k in 0..3 {
+            ui.horizontal(|ui| {
+                ui.colored_label(AXIS_COLORS[k], AXIS_NAMES[k]);
+                let r = ui.add(
+                    egui::DragValue::new(&mut edited[k])
+                        .speed(0.01)
+                        .max_decimals(4),
+                );
+                changed |= r.changed();
+                done |= r.drag_stopped() || r.lost_focus();
+                if r.drag_started() || r.gained_focus() {
+                    self.push_undo();
+                }
+            });
+        }
+        if changed {
+            let delta = edited - median;
+            let inv = m.inverse();
+            let sel = self.edit_sel.clone();
+            if let Some(o) = self.scene.active_object_mut() {
+                for i in sel {
+                    let w = m.transform_point3(o.mesh.positions[i as usize]) + delta;
+                    o.mesh.positions[i as usize] = inv.transform_point3(w);
+                }
+            }
+        }
+        let _ = done;
+    }
+
+    fn transform_panel(&mut self, ui: &mut egui::Ui, id: u64) {
+        let Some(o) = self.scene.get(id) else { return };
+        let mut t = o.transform.clone();
+        let mut name = o.name.clone();
+        let mut euler = t.euler_degrees();
+        let mut changed = false;
+        let mut started = false;
+        ui.horizontal(|ui| {
+            ui.label("Name");
+            let r = ui.text_edit_singleline(&mut name);
+            started |= r.gained_focus();
+            changed |= r.changed();
+        });
+        let rows: [(&str, &mut Vec3, f32); 3] = [
+            ("Location", &mut t.location, 0.01),
+            ("Rotation°", &mut euler, 0.5),
+            ("Scale", &mut t.scale, 0.01),
+        ];
+        let mut rot_changed = false;
+        for (ri, (label, v, speed)) in rows.into_iter().enumerate() {
+            ui.label(label);
+            ui.horizontal(|ui| {
+                for k in 0..3 {
+                    let r = ui.add(
+                        egui::DragValue::new(&mut v[k])
+                            .speed(speed)
+                            .max_decimals(3)
+                            .prefix(format!("{} ", AXIS_NAMES[k])),
+                    );
+                    started |= r.drag_started() || r.gained_focus();
+                    if r.changed() {
+                        changed = true;
+                        if ri == 1 {
+                            rot_changed = true;
+                        }
+                    }
+                }
+            });
+        }
+        if let Some((a, b)) = o.mesh.bounds() {
+            let d = (b - a) * t.scale.abs();
+            ui.weak(format!("Dimensions  {:.3} × {:.3} × {:.3}", d.x, d.y, d.z));
+        }
+        if started {
+            self.push_undo();
+        }
+        if changed {
+            if rot_changed {
+                t.set_euler_degrees(euler);
+            }
+            if let Some(o) = self.scene.get_mut(id) {
+                o.transform = t;
+                if !name.is_empty() {
+                    o.name = name;
+                }
+            }
+        }
+    }
+
+    fn modifier_panel(&mut self, ui: &mut egui::Ui, id: u64) {
+        let Some(o) = self.scene.get(id) else { return };
+        let mut m = o.modifiers.clone();
+        let mut smooth = o.smooth;
+        let before = (m.mirror_x, m.subdivision, smooth);
+        ui.checkbox(&mut m.mirror_x, "Mirror (X axis)");
+        ui.horizontal(|ui| {
+            ui.label("Subdivision");
+            for lvl in 0..=3u32 {
+                ui.selectable_value(&mut m.subdivision, lvl, lvl.to_string());
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Shading");
+            ui.selectable_value(&mut smooth, false, "Flat");
+            ui.selectable_value(&mut smooth, true, "Smooth");
+        });
+        if (m.mirror_x, m.subdivision, smooth) != before {
+            self.push_undo();
+            if let Some(o) = self.scene.get_mut(id) {
+                o.modifiers = m;
+                o.smooth = smooth;
+            }
+        }
+        if let Some(c) = self.cache.get(&id) {
+            ui.weak(format!(
+                "Result: {} verts, {} faces",
+                c.evaluated.positions.len(),
+                c.evaluated.faces.len()
+            ));
+        }
+    }
+
+    fn material_panel(&mut self, ui: &mut egui::Ui, id: u64) {
+        let Some(o) = self.scene.get(id) else { return };
+        let mut mat = o.material.clone();
+        let mut started = false;
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.label("Base color");
+            let r = ui.color_edit_button_rgb(&mut mat.color);
+            started |= r.clicked();
+            changed |= r.changed();
+        });
+        ui.horizontal(|ui| {
+            for (name, c) in [
+                ("Clay", [0.8, 0.8, 0.8]),
+                ("Red", [0.85, 0.2, 0.2]),
+                ("Blue", [0.2, 0.45, 0.9]),
+                ("Green", [0.3, 0.75, 0.35]),
+                ("Gold", [0.95, 0.75, 0.3]),
+                ("Black", [0.12, 0.12, 0.12]),
+            ] {
+                let swatch = Color32::from_rgb(
+                    (c[0] * 255.0) as u8,
+                    (c[1] * 255.0) as u8,
+                    (c[2] * 255.0) as u8,
+                );
+                let b = egui::Button::new("")
+                    .fill(swatch)
+                    .min_size(EVec2::new(26.0, 26.0));
+                if ui.add(b).on_hover_text(name).clicked() {
+                    started = true;
+                    changed = true;
+                    mat.color = c;
+                }
+            }
+        });
+        let r = ui.add(egui::Slider::new(&mut mat.roughness, 0.0..=1.0).text("Roughness"));
+        started |= r.drag_started();
+        changed |= r.changed();
+        let r = ui.add(egui::Slider::new(&mut mat.metallic, 0.0..=1.0).text("Metallic"));
+        started |= r.drag_started();
+        changed |= r.changed();
+        if started {
+            self.push_undo();
+        }
+        if changed {
+            if let Some(o) = self.scene.get_mut(id) {
+                o.material = mat;
+            }
+        }
+    }
+
+    fn last_op_panel(&mut self, ctx: &egui::Context, viewport: Rect) {
+        let Some(last) = &self.last_op else { return };
+        let mut kind = last.kind.clone();
+        let mut changed = false;
+        let mut close = false;
+        egui::Window::new(format!("Adjust: {}", kind.label()))
+            .anchor(
+                Align2::LEFT_BOTTOM,
+                EVec2::new(viewport.left() + 8.0, -40.0),
+            )
+            .collapsible(true)
+            .resizable(false)
+            .default_width(240.0)
+            .show(ctx, |ui| {
+                let slider = |ui: &mut egui::Ui,
+                              v: &mut f32,
+                              range: std::ops::RangeInclusive<f32>,
+                              label: &str| {
+                    ui.add(
+                        egui::Slider::new(v, range)
+                            .text(label)
+                            .clamping(egui::SliderClamping::Never),
+                    )
+                    .changed()
+                };
+                match &mut kind {
+                    OpKind::Add(p) => {
+                        changed |= slider(ui, &mut p.size, 0.01..=10.0, "Size");
+                        match p.kind {
+                            Primitive::Cube => {}
+                            Primitive::Plane => {
+                                changed |= ui
+                                    .add(
+                                        egui::Slider::new(&mut p.segments, 1..=32)
+                                            .text("Subdivisions"),
+                                    )
+                                    .changed();
+                            }
+                            Primitive::IcoSphere => {
+                                changed |= ui
+                                    .add(
+                                        egui::Slider::new(&mut p.segments, 0..=5)
+                                            .text("Subdivisions"),
+                                    )
+                                    .changed();
+                            }
+                            Primitive::UvSphere | Primitive::Torus | Primitive::Capsule => {
+                                changed |= ui
+                                    .add(
+                                        egui::Slider::new(&mut p.segments, 3..=128)
+                                            .text("Segments"),
+                                    )
+                                    .changed();
+                                changed |= ui
+                                    .add(egui::Slider::new(&mut p.rings, 2..=64).text("Rings"))
+                                    .changed();
+                            }
+                            Primitive::Cylinder | Primitive::Cone => {
+                                changed |= ui
+                                    .add(
+                                        egui::Slider::new(&mut p.segments, 3..=128)
+                                            .text("Vertices"),
+                                    )
+                                    .changed();
+                            }
+                        }
+                        if matches!(
+                            p.kind,
+                            Primitive::Cylinder | Primitive::Cone | Primitive::Capsule
+                        ) {
+                            changed |= slider(ui, &mut p.depth, 0.0..=10.0, "Depth");
+                        }
+                        if p.kind == Primitive::Torus {
+                            changed |= slider(ui, &mut p.minor, 0.01..=2.0, "Minor radius");
+                        }
+                        ui.label("Location");
+                        ui.horizontal(|ui| {
+                            for k in 0..3 {
+                                changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut p.location[k])
+                                            .speed(0.05)
+                                            .prefix(format!("{} ", AXIS_NAMES[k])),
+                                    )
+                                    .changed();
+                            }
+                        });
+                    }
+                    OpKind::Extrude { distance } => {
+                        changed |= slider(ui, distance, -5.0..=5.0, "Distance")
+                    }
+                    OpKind::Inset { thickness, depth } => {
+                        changed |= slider(ui, thickness, 0.0..=1.0, "Thickness");
+                        changed |= slider(ui, depth, -2.0..=2.0, "Depth");
+                    }
+                    OpKind::Subdivide { cuts } => {
+                        changed |= ui
+                            .add(egui::Slider::new(cuts, 1..=4).text("Levels"))
+                            .changed();
+                    }
+                    OpKind::Smooth { factor, iterations } => {
+                        changed |= slider(ui, factor, 0.0..=1.0, "Factor");
+                        changed |= ui
+                            .add(egui::Slider::new(iterations, 1..=20).text("Repeat"))
+                            .changed();
+                    }
+                    OpKind::MergeByDistance { distance } => {
+                        changed |= slider(ui, distance, 0.0..=1.0, "Distance")
+                    }
+                    OpKind::Array { count, offset } => {
+                        changed |= ui
+                            .add(egui::Slider::new(count, 1..=50).text("Count"))
+                            .changed();
+                        ui.label("Offset");
+                        ui.horizontal(|ui| {
+                            for k in 0..3 {
+                                changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut offset[k])
+                                            .speed(0.05)
+                                            .prefix(format!("{} ", AXIS_NAMES[k])),
+                                    )
+                                    .changed();
+                            }
+                        });
+                    }
+                    OpKind::Spin { steps, angle } => {
+                        changed |= ui
+                            .add(egui::Slider::new(steps, 1..=128).text("Steps"))
+                            .changed();
+                        changed |= slider(ui, angle, -360.0..=360.0, "Angle°");
+                    }
+                }
+                if ui.small_button("Done").clicked() {
+                    close = true;
+                }
+            });
+        if changed {
+            if let Some(last) = &mut self.last_op {
+                last.kind = kind;
+            }
+            self.rerun_last_op();
+        }
+        if close {
+            self.last_op = None;
+        }
+    }
+
+    fn help_windows(&mut self, ctx: &egui::Context) {
+        egui::Window::new("Controls").open(&mut self.show_help).default_width(420.0).show(ctx, |ui| {
+            ui.heading("Touch (iPad)");
+            ui.label("• One finger on empty space: orbit the view");
+            ui.label("• Two fingers: pan; pinch: zoom");
+            ui.label("• Tap: select. Turn on “＋ Multi-select” to add to the selection");
+            ui.label("• Move / Rotate / Scale tools: drag the colored gizmo handles (center = free)");
+            ui.label("• Navigation buttons (top-right): drag ✋ to pan, 🔍 to zoom; tap axis balls to look along an axis");
+            ui.label("• After Extrude, Inset, Add etc. tweak values in the “Adjust” panel (bottom-left)");
+            ui.separator();
+            ui.heading("Keyboard / mouse");
+            ui.label("Left-drag empty space: orbit · Right/middle-drag: pan · Wheel: zoom");
+            ui.label("Tab: Object/Edit mode · 1/2/3: vertex/edge/face");
+            ui.label("W select · B box · G move · R rotate · S scale (hold Ctrl to snap, Shift for precision)");
+            ui.label("A select all · Alt+A none · X/Delete delete · Shift+D duplicate");
+            ui.label("E extrude · I inset · M merge · L select linked · F frame selected · H x-ray");
+            ui.label("Ctrl+Z undo · Ctrl+Shift+Z redo · Ctrl+S save project · Esc cancel drag");
+        });
+        egui::Window::new("About Polyforge").open(&mut self.show_about).show(ctx, |ui| {
+            ui.label("Polyforge is a free, open-source 3D modeling app written in Rust.");
+            ui.label("It runs in Safari on iPad (add it to your Home Screen) and on desktop.");
+            ui.label("Your work is autosaved in the browser. Use File → Save project to keep a copy.");
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // Viewport
+
+    fn viewport(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.max_rect();
+        let response = ui.allocate_rect(rect, Sense::click_and_drag());
+        let ctx = ui.ctx().clone();
+        let view = self
+            .camera
+            .view_info(to_vec2(rect.min), Vec2::new(rect.width(), rect.height()));
+
+        // Navigation widgets are laid out first so they can claim their input.
+        let nav_used = self.nav_widgets(ui, rect, &view);
+
+        let (shift, ctrl, fine) =
+            ctx.input(|i| (i.modifiers.shift, i.modifiers.command, i.modifiers.shift));
+        let multi = ctx.multi_touch();
+
+        // --- Multi-touch: pan & pinch-zoom (cancels single-finger actions)
+        if let Some(mt) = multi.filter(|m| m.num_touches >= 2) {
+            if matches!(self.drag, Some(Drag::Transform(_))) {
+                self.cancel_transform();
+            }
+            if matches!(self.drag, Some(Drag::Box(_)))
+                || self.drag.is_none()
+                || matches!(self.drag, Some(Drag::Orbit))
+            {
+                self.drag = Some(Drag::Gesture);
+            }
+            self.camera.pan(
+                Vec2::new(mt.translation_delta.x, mt.translation_delta.y),
+                rect.height(),
+            );
+            if (mt.zoom_delta - 1.0).abs() > 1e-4 {
+                self.camera.zoom(mt.zoom_delta);
+            }
+            if mt.rotation_delta.abs() > 1e-4 {
+                self.camera.yaw += mt.rotation_delta;
+            }
+        } else if response.hovered() && !nav_used {
+            // Mouse wheel / trackpad.
+            let (scroll, zoom) = ctx.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
+            if scroll.y.abs() > 0.0 {
+                self.camera.zoom((scroll.y * 0.003).exp());
+            }
+            if (zoom - 1.0).abs() > 1e-4 {
+                self.camera.zoom(zoom);
+            }
+        }
+
+        let pointer = response
+            .interact_pointer_pos()
+            .or(response.hover_pos())
+            .map(to_vec2);
+
+        if response.drag_started() && !nav_used && self.drag.is_none() {
+            let start = ctx
+                .input(|i| i.pointer.press_origin())
+                .map(to_vec2)
+                .or(pointer)
+                .unwrap_or_default();
+            let secondary = response.dragged_by(egui::PointerButton::Secondary);
+            let middle = response.dragged_by(egui::PointerButton::Middle);
+            self.drag = Some(if secondary || (middle && shift) {
+                Drag::Pan
+            } else if middle {
+                Drag::Orbit
+            } else if let Some(h) = self.hit_gizmo(&view, start) {
+                if self.begin_transform(h, start) {
+                    self.drag.take().unwrap()
+                } else {
+                    Drag::Orbit
+                }
+            } else if self.tool == Tool::Box {
+                Drag::Box(to_pos(start))
+            } else {
+                Drag::Orbit
+            });
+        }
+
+        if response.dragged() && !nav_used {
+            let delta = {
+                let d = response.drag_delta();
+                Vec2::new(d.x, d.y)
+            };
+            match &self.drag {
+                Some(Drag::Orbit) => self.camera.orbit(delta),
+                Some(Drag::Pan) => self.camera.pan(delta, rect.height()),
+                Some(Drag::Transform(_)) => {
+                    if let Some(p) = pointer {
+                        self.update_transform(&view, p, fine, ctrl);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if response.drag_stopped() {
+            if let Some(Drag::Box(start)) = self.drag {
+                if let Some(end) = pointer {
+                    self.box_select(&view, Rect::from_two_pos(start, to_pos(end)), shift);
+                }
+            }
+            if let Some(Drag::Transform(_)) = self.drag {
+                self.status = "Done".into();
+            }
+            self.drag = None;
+        }
+        if !ctx.input(|i| i.pointer.any_down())
+            && !ctx.input(|i| i.any_touches())
+            && !response.dragged()
+        {
+            if matches!(self.drag, Some(Drag::Gesture)) {
+                self.drag = None;
+            }
+        }
+
+        if response.clicked() && !nav_used {
+            if let Some(p) = pointer {
+                if self.hit_gizmo(&view, p).is_none() {
+                    self.handle_tap(&view, p, shift);
+                }
+            }
+        }
+        // Right-click: quick deselect (desktop).
+        if response.secondary_clicked() {
+            self.select_all(0);
+        }
+
+        // Rebuild view after camera changes so drawing matches this frame's input.
+        let view = self
+            .camera
+            .view_info(to_vec2(rect.min), Vec2::new(rect.width(), rect.height()));
+        self.paint_3d(ui, rect, &view);
+        self.paint_overlays_2d(ui, rect, &view);
+        self.nav_widgets_paint(ui, rect, &view);
+    }
+
+    fn paint_3d(&mut self, ui: &mut egui::Ui, rect: Rect, view: &ViewInfo) {
+        let ids: Vec<u64> = self
+            .scene
+            .objects
+            .iter()
+            .filter(|o| o.visible)
+            .map(|o| o.id)
+            .collect();
+        let mut objects = Vec::with_capacity(ids.len());
+        let editing = (self.mode == Mode::Edit)
+            .then_some(self.scene.active)
+            .flatten();
+        for id in ids {
+            let gpu = match self.cached(id) {
+                Some(c) => c.gpu.clone(),
+                None => continue,
+            };
+            let o = self.scene.get(id).unwrap();
+            let selected = self.scene.selected.contains(&id);
+            let outline = if self.mode == Mode::Object && selected && !self.settings.wireframe {
+                Some(if self.scene.active == Some(id) {
+                    ACTIVE_YELLOW
+                } else {
+                    SELECT_ORANGE
+                })
+            } else {
+                None
+            };
+            let wire = if self.settings.wireframe {
+                Some(if selected && self.mode == Mode::Object {
+                    if self.scene.active == Some(id) {
+                        ACTIVE_YELLOW
+                    } else {
+                        SELECT_ORANGE
+                    }
+                } else {
+                    [0.0, 0.0, 0.0, 0.85]
+                })
+            } else if editing == Some(id) && o.modifiers.any() {
+                Some([0.0, 0.0, 0.0, 0.25])
+            } else {
+                None
+            };
+            let c = o.material.color;
+            objects.push(ObjectDraw {
+                id,
+                data: gpu,
+                model: o.transform.matrix(),
+                color: [
+                    srgb_to_linear(c[0]),
+                    srgb_to_linear(c[1]),
+                    srgb_to_linear(c[2]),
+                    1.0,
+                ],
+                roughness: o.material.roughness,
+                metallic: o.material.metallic,
+                outline,
+                wire,
+            });
+        }
+        // Drop cache entries for deleted objects.
+        let live: HashSet<u64> = self.scene.objects.iter().map(|o| o.id).collect();
+        self.cache.retain(|id, _| live.contains(id));
+
+        let mut overlay = Overlay::default();
+        let ppp = ui.ctx().pixels_per_point();
+        if let Some(id) = editing {
+            if let Some(o) = self.scene.get(id) {
+                let m = o.transform.matrix();
+                let world: Vec<Vec3> = o
+                    .mesh
+                    .positions
+                    .iter()
+                    .map(|&p| m.transform_point3(p))
+                    .collect();
+                let sel = &self.edit_sel;
+                // Selected faces.
+                for t in o.mesh.triangles() {
+                    let f = &o.mesh.faces[t.face as usize];
+                    if f.iter().all(|i| sel.contains(i)) {
+                        let [a, b, c] = t.v.map(|i| world[i as usize]);
+                        overlay.tri(a, b, c, [1.0, 0.55, 0.12, 0.28]);
+                    }
+                }
+                for (a, b) in o.mesh.edges() {
+                    let both = sel.contains(&a) && sel.contains(&b);
+                    let col = if both {
+                        [1.0, 0.6, 0.15, 1.0]
+                    } else {
+                        [0.05, 0.05, 0.05, 0.9]
+                    };
+                    overlay.line(world[a as usize], world[b as usize], col);
+                }
+                if self.select_mode != SelectMode::Face {
+                    for (i, &w) in world.iter().enumerate() {
+                        if sel.contains(&(i as u32)) {
+                            overlay.point(w, [1.0, 0.6, 0.15, 1.0], 9.0 * ppp);
+                        } else {
+                            overlay.point(w, [0.05, 0.05, 0.05, 1.0], 7.0 * ppp);
+                        }
+                    }
+                } else {
+                    for f in 0..o.mesh.faces.len() {
+                        let c = m.transform_point3(o.mesh.face_center(f));
+                        let s = o.mesh.faces[f].iter().all(|i| sel.contains(i));
+                        let col = if s {
+                            [1.0, 0.6, 0.15, 1.0]
+                        } else {
+                            [0.1, 0.1, 0.1, 0.8]
+                        };
+                        overlay.point(c, col, 5.0 * ppp);
+                    }
+                }
+            }
+        }
+        // Origins of selected objects.
+        if self.mode == Mode::Object {
+            for o in &self.scene.objects {
+                if o.visible && self.scene.selected.contains(&o.id) {
+                    overlay.point(o.transform.location, [1.0, 0.65, 0.2, 1.0], 6.0 * ppp);
+                }
+            }
+        }
+
+        let desc = FrameDesc {
+            view_proj: view.view_proj,
+            eye: view.eye,
+            forward: view.forward,
+            right: view.right,
+            up: view.up,
+            target: self.camera.target,
+            distance: self.camera.distance,
+            depth_unit: view.depth_unit,
+            objects,
+            overlay,
+            show_grid: self.settings.grid,
+            xray: self.settings.xray,
+            wireframe: self.settings.wireframe,
+            overlay_xray: self.settings.xray || self.settings.wireframe,
+            background: [0.235, 0.235, 0.24],
+        };
+        let renderer = self.renderer.clone();
+        let desc = Arc::new(desc);
+        let cb = eframe::egui_glow::CallbackFn::new(move |info, painter| {
+            let mut guard = renderer.lock().unwrap();
+            if let Some(r) = guard.as_mut() {
+                let vp = info.viewport_in_pixels();
+                r.paint(
+                    painter.gl(),
+                    &desc,
+                    [vp.width_px as f32, vp.height_px as f32],
+                    info.pixels_per_point,
+                );
+            }
+        });
+        ui.painter().add(egui::PaintCallback {
+            rect,
+            callback: Arc::new(cb),
+        });
+    }
+
+    fn paint_overlays_2d(&mut self, ui: &mut egui::Ui, rect: Rect, view: &ViewInfo) {
+        let painter = ui.painter_at(rect);
+        // Box selection rectangle.
+        if let (Some(Drag::Box(start)), Some(p)) = (&self.drag, ui.ctx().pointer_latest_pos()) {
+            let r = Rect::from_two_pos(*start, p);
+            painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18));
+            painter.rect_stroke(
+                r,
+                0.0,
+                Stroke::new(1.5, Color32::WHITE),
+                egui::StrokeKind::Middle,
+            );
+        }
+        // Gizmo.
+        if let Some((c, ends)) = self.gizmo_handles(view) {
+            let active = match &self.drag {
+                Some(Drag::Transform(td)) => Some(td.handle),
+                _ => None,
+            };
+            let hover = ui
+                .ctx()
+                .pointer_hover_pos()
+                .and_then(|p| self.hit_gizmo(view, to_vec2(p)));
+            let cpos = to_pos(c);
+            for (k, e) in ends.iter().enumerate() {
+                let Some(e) = *e else { continue };
+                let hl = active == Some(Handle::Axis(k)) || hover == Some(Handle::Axis(k));
+                let col = if hl { Color32::WHITE } else { AXIS_COLORS[k] };
+                if active.is_some() && active != Some(Handle::Axis(k)) {
+                    continue;
+                }
+                let dir = (e - c).normalize_or_zero();
+                let start = cpos + EVec2::new(dir.x, dir.y) * 16.0;
+                let epos = to_pos(e);
+                painter.line_segment([start, epos], Stroke::new(3.0, col));
+                match self.tool {
+                    Tool::Move => {
+                        let n = EVec2::new(-dir.y, dir.x);
+                        let tip = epos + EVec2::new(dir.x, dir.y) * 16.0;
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![tip, epos + n * 7.0, epos - n * 7.0],
+                            col,
+                            Stroke::NONE,
+                        ));
+                    }
+                    Tool::Rotate => {
+                        painter.circle_stroke(epos, 9.0, Stroke::new(3.0, col));
+                    }
+                    _ => {
+                        painter.rect_filled(
+                            Rect::from_center_size(epos, EVec2::splat(13.0)),
+                            2.0,
+                            col,
+                        );
+                    }
+                }
+                painter.text(
+                    epos + EVec2::new(dir.x, dir.y) * 26.0,
+                    Align2::CENTER_CENTER,
+                    AXIS_NAMES[k],
+                    FontId::proportional(13.0),
+                    col,
+                );
+            }
+            if active.is_none() || active == Some(Handle::Center) {
+                let hl = active == Some(Handle::Center) || hover == Some(Handle::Center);
+                let col = if hl {
+                    Color32::WHITE
+                } else {
+                    Color32::from_gray(220)
+                };
+                painter.circle_stroke(cpos, 13.0, Stroke::new(2.5, col));
+                painter.circle_filled(cpos, 3.0, col);
+            }
+            if let Some(Drag::Transform(td)) = &self.drag {
+                if td.tool == Tool::Rotate || td.tool == Tool::Scale {
+                    if let Some(p) = ui.ctx().pointer_latest_pos() {
+                        painter.line_segment(
+                            [cpos, p],
+                            Stroke::new(1.0, Color32::from_white_alpha(120)),
+                        );
+                    }
+                }
+            }
+        }
+        // Mode banner.
+        let label = match self.mode {
+            Mode::Object => "Object Mode".to_string(),
+            Mode::Edit => format!(
+                "Edit Mode · {}",
+                match self.select_mode {
+                    SelectMode::Vertex => "Vertex",
+                    SelectMode::Edge => "Edge",
+                    SelectMode::Face => "Face",
+                }
+            ),
+        };
+        let persp = if self.camera.ortho { "Ortho" } else { "Persp" };
+        painter.text(
+            rect.left_top() + EVec2::new(12.0, 10.0),
+            Align2::LEFT_TOP,
+            format!("{persp} · {label}"),
+            FontId::proportional(14.0),
+            Color32::from_gray(210),
+        );
+        if let Some(o) = self.scene.active_object() {
+            painter.text(
+                rect.left_top() + EVec2::new(12.0, 30.0),
+                Align2::LEFT_TOP,
+                &o.name,
+                FontId::proportional(13.0),
+                Color32::from_gray(170),
+            );
+        }
+    }
+
+    fn nav_layout(rect: Rect) -> (Pos2, f32, [Rect; 4]) {
+        let radius = 46.0;
+        let center = Pos2::new(rect.right() - radius - 16.0, rect.top() + radius + 16.0);
+        let bx = center.x - 20.0;
+        let mut y = center.y + radius + 14.0;
+        let mut btns = [Rect::NOTHING; 4];
+        for b in &mut btns {
+            *b = Rect::from_min_size(Pos2::new(bx, y), EVec2::splat(40.0));
+            y += 46.0;
+        }
+        (center, radius, btns)
+    }
+
+    /// Axis ball, pan / zoom handles, perspective toggle and frame button.
+    /// Returns true if any of them is being used this frame.
+    fn nav_widgets(&mut self, ui: &mut egui::Ui, rect: Rect, view: &ViewInfo) -> bool {
+        let (center, radius, btns) = Self::nav_layout(rect);
+        let mut used = false;
+        let orbit_rect = Rect::from_center_size(center, EVec2::splat(radius * 2.0));
+        let r = ui.interact(
+            orbit_rect,
+            ui.scope_id().with("nav_orbit"),
+            Sense::click_and_drag(),
+        );
+        if r.dragged() {
+            self.camera.orbit({
+                let d = r.drag_delta();
+                Vec2::new(d.x, d.y)
+            });
+            used = true;
+        }
+        if r.clicked() {
+            if let Some(p) = r.interact_pointer_pos() {
+                // Snap to the axis ball under the finger.
+                for (k, (pos, neg)) in self.nav_balls(center, radius, view).into_iter().enumerate()
+                {
+                    if p.distance(pos) < 14.0 {
+                        self.align_view(k, true);
+                    } else if p.distance(neg) < 12.0 {
+                        self.align_view(k, false);
+                    }
+                }
+            }
+            used = true;
+        }
+        used |= r.is_pointer_button_down_on();
+        let pan = ui.interact(btns[0], ui.scope_id().with("nav_pan"), Sense::drag());
+        if pan.dragged() {
+            self.camera.pan(
+                {
+                    let d = pan.drag_delta();
+                    Vec2::new(d.x, d.y)
+                },
+                rect.height(),
+            );
+        }
+        let zoom = ui.interact(btns[1], ui.scope_id().with("nav_zoom"), Sense::drag());
+        if zoom.dragged() {
+            self.camera.zoom((-zoom.drag_delta().y * 0.01).exp());
+        }
+        let persp = ui.interact(btns[2], ui.scope_id().with("nav_persp"), Sense::click());
+        if persp.clicked() {
+            self.camera.ortho = !self.camera.ortho;
+        }
+        let frame = ui.interact(btns[3], ui.scope_id().with("nav_frame"), Sense::click());
+        if frame.clicked() {
+            self.frame_selected();
+        }
+        used |= [&pan, &zoom, &persp, &frame]
+            .iter()
+            .any(|r| r.is_pointer_button_down_on() || r.dragged());
+        used
+    }
+
+    fn nav_balls(&self, center: Pos2, radius: f32, view: &ViewInfo) -> [(Pos2, Pos2); 3] {
+        let r = radius - 12.0;
+        let f = |a: Vec3| {
+            let x = a.dot(view.right);
+            let y = a.dot(view.up);
+            center + EVec2::new(x, -y) * r
+        };
+        [0, 1, 2].map(|k| (f(Vec3::AXES[k]), f(-Vec3::AXES[k])))
+    }
+
+    fn align_view(&mut self, axis: usize, positive: bool) {
+        // Look from the positive side of the axis toward the origin.
+        let (yaw, pitch) = match (axis, positive) {
+            (0, true) => (0.0, 0.0),
+            (0, false) => (180.0, 0.0),
+            (1, true) => (90.0, 0.0),
+            (1, false) => (-90.0, 0.0),
+            (2, true) => (-90.0, 90.0),
+            _ => (-90.0, -90.0),
+        };
+        self.camera.set_view(yaw, pitch);
+    }
+
+    fn nav_widgets_paint(&self, ui: &mut egui::Ui, rect: Rect, view: &ViewInfo) {
+        let painter = ui.painter_at(rect);
+        let (center, radius, btns) = Self::nav_layout(rect);
+        let hovered = ui
+            .ctx()
+            .pointer_hover_pos()
+            .is_some_and(|p| p.distance(center) < radius);
+        painter.circle_filled(
+            center,
+            radius,
+            Color32::from_white_alpha(if hovered { 28 } else { 12 }),
+        );
+        let balls = self.nav_balls(center, radius, view);
+        // Draw back-facing balls first.
+        let mut order: Vec<(f32, usize, bool)> = Vec::new();
+        for k in 0..3 {
+            let d = Vec3::AXES[k].dot(view.forward);
+            order.push((-d, k, true));
+            order.push((d, k, false));
+        }
+        order.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (_, k, pos) in order {
+            let (p, n) = balls[k];
+            if pos {
+                painter.line_segment([center, p], Stroke::new(2.0, AXIS_COLORS[k]));
+                painter.circle_filled(p, 10.0, AXIS_COLORS[k]);
+                painter.text(
+                    p,
+                    Align2::CENTER_CENTER,
+                    AXIS_NAMES[k],
+                    FontId::proportional(12.0),
+                    Color32::BLACK,
+                );
+            } else {
+                painter.circle_filled(n, 8.0, AXIS_COLORS[k].gamma_multiply(0.45));
+                painter.circle_stroke(n, 8.0, Stroke::new(1.5, AXIS_COLORS[k]));
+            }
+        }
+        let labels = ["✋", "🔍", if self.camera.ortho { "▣" } else { "◩" }, "⌖"];
+        for (b, l) in btns.iter().zip(labels) {
+            painter.circle_filled(
+                b.center(),
+                19.0,
+                Color32::from_rgba_unmultiplied(40, 40, 40, 200),
+            );
+            painter.text(
+                b.center(),
+                Align2::CENTER_CENTER,
+                l,
+                FontId::proportional(18.0),
+                Color32::from_gray(230),
+            );
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(&self.status);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (mut v, mut f, mut t) = (0, 0, 0);
+                for c in self.cache.values() {
+                    v += c.evaluated.positions.len();
+                    f += c.evaluated.faces.len();
+                    t += c.gpu.tris.len() / 27;
+                }
+                ui.weak(format!(
+                    "Objects {} · Verts {v} · Faces {f} · Tris {t}",
+                    self.scene.objects.len()
+                ));
+            });
+        });
+    }
+}
+
+fn setup_style(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.all_styles_mut(|style| {
+        style.spacing.item_spacing = EVec2::new(8.0, 6.0);
+        style.spacing.button_padding = EVec2::new(10.0, 6.0);
+        style.spacing.interact_size = EVec2::new(44.0, 30.0);
+        style.spacing.slider_width = 150.0;
+        style.spacing.menu_margin = egui::Margin::same(8);
+        style.interaction.tooltip_delay = 0.6;
+        for (_, font) in style.text_styles.iter_mut() {
+            font.size *= 1.12;
+        }
+        let v = &mut style.visuals;
+        v.panel_fill = Color32::from_rgb(43, 43, 46);
+        v.window_fill = Color32::from_rgb(48, 48, 52);
+        v.extreme_bg_color = Color32::from_rgb(30, 30, 32);
+        v.selection.bg_fill = Color32::from_rgb(70, 110, 175);
+        v.widgets.inactive.weak_bg_fill = Color32::from_rgb(62, 62, 66);
+        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(78, 78, 84);
+    });
+}
+
+impl eframe::App for PolyforgeApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if (self.applied_scale - self.settings.ui_scale).abs() > 1e-3 {
+            ctx.set_zoom_factor(self.settings.ui_scale);
+            self.applied_scale = self.settings.ui_scale;
+        }
+        self.handle_incoming_files(&ctx);
+        self.handle_keys(&ctx);
+
+        egui::Panel::top("header").show(ui, |ui| {
+            ui.add_space(2.0);
+            self.header(ui);
+            ui.add_space(2.0);
+        });
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        if self.settings.show_tools {
+            egui::Panel::left("tools")
+                .resizable(false)
+                .exact_size(112.0)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| self.toolbar(ui));
+                });
+        }
+        if self.settings.show_props {
+            egui::Panel::right("props")
+                .resizable(true)
+                .default_size(290.0)
+                .show(ui, |ui| self.properties(ui));
+        }
+        let mut viewport_rect = Rect::NOTHING;
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            viewport_rect = ui.max_rect();
+            self.viewport(ui);
+        });
+        self.last_op_panel(&ctx, viewport_rect);
+        self.help_windows(&ctx);
+
+        if self.drag.is_some() {
+            ctx.request_repaint();
+        }
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        let state = SavedState {
+            scene: self.scene.clone(),
+            camera: self.camera.clone(),
+            settings: self.settings.clone(),
+        };
+        eframe::set_value(storage, APP_KEY, &state);
+    }
+
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let (Some(gl), Some(r)) = (gl, self.renderer.lock().unwrap().as_mut()) {
+            r.destroy(gl);
+        }
+    }
+
+    fn auto_save_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(5)
+    }
+}
