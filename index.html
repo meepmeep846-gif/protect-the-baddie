@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>Polyforge – 3D Modeling</title>
+    <meta name="description" content="A free, touch-friendly 3D modeling app that runs in your browser." />
+    <meta name="theme-color" content="#2b2b2e" />
+    <!-- iPad / iPhone: run full screen when added to the Home Screen -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Polyforge" />
+    <link rel="apple-touch-icon" href="assets/icon-180.png" />
+    <link rel="icon" type="image/png" href="assets/icon-192.png" />
+    <link rel="manifest" href="assets/manifest.json" />
+
+    <link data-trunk rel="rust" data-wasm-opt="s" data-bin="polyforge" />
+    <link data-trunk rel="copy-dir" href="assets" />
+    <link data-trunk rel="copy-file" href="sw.js" />
+
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #2b2b2e;
+            overscroll-behavior: none;
+            -webkit-user-select: none;
+            user-select: none;
+            -webkit-touch-callout: none;
+            touch-action: none;
+        }
+        body {
+            padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+            box-sizing: border-box;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            outline: none;
+            touch-action: none;
+        }
+        #loading {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            color: #ddd;
+            font-family: -apple-system, system-ui, sans-serif;
+            font-size: 18px;
+        }
+        .spinner {
+            width: 40px;
+            height: 40px;
+            border: 4px solid #555;
+            border-top-color: #ff9f3c;
+            border-radius: 50%;
+            animation: spin 0.9s linear infinite;
+            margin-bottom: 16px;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+    <canvas id="polyforge_canvas"></canvas>
+    <div id="loading"><div class="spinner"></div><p>Loading Polyforge…</p></div>
+    <script>
+        // Size the canvas from CSS size × devicePixelRatio everywhere (as Safari does), so the
+        // interface has the same scale on every browser.
+        try { delete ResizeObserverEntry.prototype.devicePixelContentBoxSize; } catch (e) {}
+        // Offline support: cache the app after the first visit.
+        if ("serviceWorker" in navigator && location.protocol === "https:") {
+            window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+        }
+        // Block Safari's page zoom / scroll gestures so all touches reach the app.
+        document.addEventListener("gesturestart", (e) => e.preventDefault());
+        document.addEventListener("gesturechange", (e) => e.preventDefault());
+        document.addEventListener("touchmove", (e) => e.preventDefault(), { passive: false });
+    </script>
+</body>
+</html>
