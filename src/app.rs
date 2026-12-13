@@ -233,6 +233,9 @@ struct SavedState {
     /// The scene was too big for this storage and is kept in `store` instead.
     #[serde(default)]
     scene_elsewhere: bool,
+    /// The mode the app was in, so a restart (e.g. after an update) continues where you were.
+    #[serde(default)]
+    mode: Option<Mode>,
 }
 
 /// Scenes with more vertices than this are autosaved only through `store` on the web.
@@ -382,10 +385,10 @@ pub struct PolyforgeApp {
     frame_time: f64,
     /// Autosave waits until this time (just after a stroke) so it never interrupts sculpting.
     busy_until: f64,
-    /// Last time anyone touched the app (for automatic updates).
-    last_activity: f64,
-    /// When the app saved to reload into a new version.
-    update_saved_at: Option<f64>,
+    /// The app saved to switch to a new version.
+    update_saved: bool,
+    /// The mode to return to once the last session is fully restored.
+    restore_mode: Option<Mode>,
 }
 
 /// Memory the undo history may use before old steps are dropped.
@@ -486,8 +489,8 @@ impl PolyforgeApp {
             accept_stored_after: None,
             frame_time: 0.0,
             busy_until: 0.0,
-            last_activity: 0.0,
-            update_saved_at: None,
+            update_saved: false,
+            restore_mode: None,
         };
         if let Some(storage) = cc.storage {
             if let Some(saved) = eframe::get_value::<SavedState>(storage, APP_KEY) {
@@ -495,6 +498,7 @@ impl PolyforgeApp {
                 app.camera = saved.camera;
                 app.settings = saved.settings;
                 app.brush = saved.brush;
+                app.restore_mode = saved.mode;
                 app.status = "Restored your last session.".into();
                 if saved.scene_elsewhere {
                     app.scene = Scene::default();
@@ -1074,23 +1078,37 @@ impl PolyforgeApp {
 
     /// Takes over the autosaved scene once the scene store has delivered it.
     fn take_stored_scene(&mut self) {
-        let Some((saved_at, bytes)) = self.scene_inbox.borrow_mut().take() else {
-            return;
-        };
-        let Some(min) = self.accept_stored_after.take() else { return };
-        // Only if it is newer than what was restored and nothing has been edited since.
-        if saved_at < min || !self.undo.is_empty() {
-            return;
-        }
-        match serde_json::from_slice::<Scene>(&bytes) {
-            Ok(scene) => {
-                self.scene = scene;
-                self.mode = Mode::Object;
-                self.sculpt = None;
-                self.edit_sel.clear();
-                self.status = "Restored your last session.".into();
+        if !crate::store::SEPARATE_SCENE_STORE {
+            self.accept_stored_after = None;
+        } else {
+            let Some((saved_at, bytes)) = self.scene_inbox.borrow_mut().take() else {
+                return;
+            };
+            let Some(min) = self.accept_stored_after.take() else { return };
+            // Only if it is newer than what was restored and nothing has been edited since.
+            if saved_at >= min && !bytes.is_empty() && self.undo.is_empty() {
+                match serde_json::from_slice::<Scene>(&bytes) {
+                    Ok(scene) => {
+                        self.scene = scene;
+                        self.mode = Mode::Object;
+                        self.sculpt = None;
+                        self.edit_sel.clear();
+                        self.status = "Restored your last session.".into();
+                    }
+                    Err(e) => {
+                        self.status = format!("Could not restore the last session: {e}");
+                        self.restore_mode = None;
+                    }
+                }
             }
-            Err(e) => self.status = format!("Could not restore the last session: {e}"),
+        }
+        // The scene is complete now: go back to the mode you were in.
+        if let Some(mode) = self.restore_mode.take() {
+            if self.undo.is_empty() && self.mode == Mode::Object {
+                let status = std::mem::take(&mut self.status);
+                self.set_mode(mode);
+                self.status = status;
+            }
         }
     }
 
@@ -3331,46 +3349,32 @@ fn setup_style(ctx: &egui::Context) {
 }
 
 impl PolyforgeApp {
-    /// When a new version has been published: wait until nobody has touched the app for a few
-    /// seconds, save everything, wait for the save to be written, then reload into the new version.
+    /// When a new version has been downloaded, switch to it the way App Store apps update: never
+    /// while you are using the app, only while it is in the background. Save everything, wait
+    /// for the save to be written, then reload. When you come back you are where you left off.
     fn auto_update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        let active = ctx.input(|i| i.pointer.any_down() || i.any_touches() || !i.events.is_empty())
-            || self.drag.is_some()
-            || self.stroke.is_some()
-            || ctx.text_edit_focused();
-        if active {
-            self.last_activity = self.frame_time;
-        }
-        if !crate::update::available() {
+        if !crate::update::available() || !crate::update::page_hidden() {
+            self.update_saved = false;
             return;
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(500));
-        match self.update_saved_at {
-            None => {
-                if self.frame_time - self.last_activity < 3.0 {
-                    return;
-                }
-                if let Some(storage) = frame.storage_mut() {
-                    self.busy_until = 0.0;
-                    eframe::App::save(self, storage);
-                }
-                self.status = "Updating to the new version…".into();
-                self.update_saved_at = Some(self.frame_time);
+        if self.stroke.is_some() || self.drag.is_some() {
+            return;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        if !self.update_saved {
+            if let Some(storage) = frame.storage_mut() {
+                self.busy_until = 0.0;
+                eframe::App::save(self, storage);
             }
-            Some(t) => {
-                if self.last_activity > t {
-                    // Someone started working again: save again later.
-                    self.update_saved_at = None;
-                } else if crate::store::pending_saves() == 0 {
-                    crate::update::reload();
-                }
-            }
+            self.update_saved = true;
+        } else if crate::store::pending_saves() == 0 {
+            crate::update::reload();
         }
     }
 }
 
 impl eframe::App for PolyforgeApp {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if (self.applied_scale - self.settings.ui_scale).abs() > 1e-3 {
             ctx.set_zoom_factor(self.settings.ui_scale);
@@ -3419,7 +3423,11 @@ impl eframe::App for PolyforgeApp {
         {
             self.edit_counter += 1;
         }
-        self.auto_update(&ctx, frame);
+    }
+
+    /// Runs every frame, also while the app is in the background (when `ui` does not run).
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.auto_update(ctx, frame);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -3453,6 +3461,7 @@ impl eframe::App for PolyforgeApp {
             brush: self.brush.clone(),
             saved_at,
             scene_elsewhere: elsewhere,
+            mode: Some(self.mode),
         };
         eframe::set_value(storage, APP_KEY, &state);
         self.last_saved = Some(key);

@@ -147,8 +147,16 @@ mod imp {
                     *inbox.borrow_mut() = Some(v);
                     ctx.request_repaint();
                 }
-                Ok(None) => {}
-                Err(e) => log::warn!("Reading the autosave from IndexedDB failed: {e:?}"),
+                Ok(None) => {
+                    // Nothing stored: say so, so the app stops waiting for it.
+                    *inbox.borrow_mut() = Some((f64::NEG_INFINITY, Vec::new()));
+                    ctx.request_repaint();
+                }
+                Err(e) => {
+                    log::warn!("Reading the autosave from IndexedDB failed: {e:?}");
+                    *inbox.borrow_mut() = Some((f64::NEG_INFINITY, Vec::new()));
+                    ctx.request_repaint();
+                }
             }
         });
     }
