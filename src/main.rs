@@ -9,6 +9,7 @@ mod render;
 mod scene;
 mod sculpt;
 mod store;
+mod update;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {

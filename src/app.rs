@@ -382,6 +382,10 @@ pub struct PolyforgeApp {
     frame_time: f64,
     /// Autosave waits until this time (just after a stroke) so it never interrupts sculpting.
     busy_until: f64,
+    /// Last time anyone touched the app (for automatic updates).
+    last_activity: f64,
+    /// When the app saved to reload into a new version.
+    update_saved_at: Option<f64>,
 }
 
 /// Memory the undo history may use before old steps are dropped.
@@ -482,6 +486,8 @@ impl PolyforgeApp {
             accept_stored_after: None,
             frame_time: 0.0,
             busy_until: 0.0,
+            last_activity: 0.0,
+            update_saved_at: None,
         };
         if let Some(storage) = cc.storage {
             if let Some(saved) = eframe::get_value::<SavedState>(storage, APP_KEY) {
@@ -510,6 +516,7 @@ impl PolyforgeApp {
         }
         setup_style(&cc.egui_ctx);
         crate::pen::install(&cc.egui_ctx);
+        crate::update::install(&cc.egui_ctx);
         app
     }
 
@@ -3323,8 +3330,47 @@ fn setup_style(ctx: &egui::Context) {
     });
 }
 
+impl PolyforgeApp {
+    /// When a new version has been published: wait until nobody has touched the app for a few
+    /// seconds, save everything, wait for the save to be written, then reload into the new version.
+    fn auto_update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let active = ctx.input(|i| i.pointer.any_down() || i.any_touches() || !i.events.is_empty())
+            || self.drag.is_some()
+            || self.stroke.is_some()
+            || ctx.text_edit_focused();
+        if active {
+            self.last_activity = self.frame_time;
+        }
+        if !crate::update::available() {
+            return;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        match self.update_saved_at {
+            None => {
+                if self.frame_time - self.last_activity < 3.0 {
+                    return;
+                }
+                if let Some(storage) = frame.storage_mut() {
+                    self.busy_until = 0.0;
+                    eframe::App::save(self, storage);
+                }
+                self.status = "Updating to the new version…".into();
+                self.update_saved_at = Some(self.frame_time);
+            }
+            Some(t) => {
+                if self.last_activity > t {
+                    // Someone started working again: save again later.
+                    self.update_saved_at = None;
+                } else if crate::store::pending_saves() == 0 {
+                    crate::update::reload();
+                }
+            }
+        }
+    }
+}
+
 impl eframe::App for PolyforgeApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if (self.applied_scale - self.settings.ui_scale).abs() > 1e-3 {
             ctx.set_zoom_factor(self.settings.ui_scale);
@@ -3373,6 +3419,7 @@ impl eframe::App for PolyforgeApp {
         {
             self.edit_counter += 1;
         }
+        self.auto_update(&ctx, frame);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

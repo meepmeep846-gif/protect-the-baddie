@@ -29,6 +29,9 @@ It runs in **Safari on iPad** (no App Store, no Mac, no fees) and also as a desk
 1. Open the app's web address in **Safari** (see "Publish it for free" below).
 2. Tap **Share → Add to Home Screen**. It now opens full screen like a normal app and works offline.
 
+The app **updates itself**: when a new version is published it notices within a few minutes (or as
+soon as you reopen it), waits until you are not touching the screen, saves your work and reloads.
+
 ### Touch controls
 
 | Gesture | Action |
@@ -99,6 +102,7 @@ cargo test
 | `src/camera.rs` | Orbit camera, projection and picking rays |
 | `src/sculpt.rs` | Sculpt engine: BVH raycasts, brushes, mirror, incremental normals |
 | `src/pen.rs` | Apple Pencil input (pressure, 240 Hz coalesced samples, palm rejection) |
+| `src/update.rs` | Automatic updates: notices a newly published version and reloads into it |
 | `src/store.rs` | IndexedDB autosave for large scenes |
 | `src/app/sculpt_ui.rs` | Sculpt mode UI, strokes and gestures |
 | `src/render.rs` | WebGL2 / OpenGL renderer (shaded meshes, outlines, grid, overlays) |

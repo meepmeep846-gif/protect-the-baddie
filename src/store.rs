@@ -98,6 +98,13 @@ mod imp {
         record.push(&JsValue::from_f64(saved_at));
         record.push(&js_sys::Uint8Array::from(bytes.as_slice()));
         wait(&store.put_with_key(&record, &JsValue::from_str(KEY))?).await?;
+        // Wait until the data is really on disk, so a reload right after this cannot lose it.
+        let done = js_sys::Promise::new(&mut |resolve, reject| {
+            tx.set_oncomplete(Some(&resolve));
+            tx.set_onerror(Some(&reject));
+            tx.set_onabort(Some(&reject));
+        });
+        JsFuture::from(done).await?;
         Ok(())
     }
 
@@ -115,11 +122,21 @@ mod imp {
         Ok(Some((t, bytes)))
     }
 
+    thread_local! {
+        static PENDING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub fn pending_saves() -> usize {
+        PENDING.with(|p| p.get())
+    }
+
     pub fn save_scene(saved_at: f64, bytes: Vec<u8>) {
+        PENDING.with(|p| p.set(p.get() + 1));
         wasm_bindgen_futures::spawn_local(async move {
             if let Err(e) = put(saved_at, bytes).await {
                 log::warn!("Autosave to IndexedDB failed: {e:?}");
             }
+            PENDING.with(|p| p.set(p.get().saturating_sub(1)));
         });
     }
 
@@ -141,12 +158,20 @@ mod imp {
 mod imp {
     use super::SceneInbox;
     pub fn save_scene(_saved_at: f64, _bytes: Vec<u8>) {}
+    pub fn pending_saves() -> usize {
+        0
+    }
     pub fn load_scene(_inbox: SceneInbox, _ctx: egui::Context) {}
 }
 
 /// Stores the scene (JSON bytes) in the background (web only).
 pub fn save_scene(saved_at: f64, bytes: Vec<u8>) {
     imp::save_scene(saved_at, bytes)
+}
+
+/// How many background saves have not finished writing yet (web only).
+pub fn pending_saves() -> usize {
+    imp::pending_saves()
 }
 
 /// Starts reading the stored scene; it arrives in `inbox` (web only).
