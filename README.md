@@ -12,6 +12,9 @@ It runs in **Safari on iPad** (no App Store, no Mac, no fees) and also as a desk
   apply transform, origin to geometry
 - **Edit mode** with vertex / edge / face selection: extrude, inset, subdivide, smooth, spin,
   merge, fill, triangulate, flip / recalculate normals, delete, select linked, box select
+- **Sculpt mode** built for the Apple Pencil: Draw, Clay, Inflate, Smooth, Flatten, Pinch, Crease
+  and Grab brushes, pencil pressure, X/Y/Z mirror, stroke stabilizer, auto-smooth, palm rejection,
+  a "Sculpt Ball" primitive with up to ~100k faces, and subdivide while sculpting
 - **Modifiers**: Mirror (X) and Catmull–Clark subdivision surface (0–3 levels), non-destructive
 - **"Adjust last operation" panel**: tweak extrude distance, primitive size/segments, array count… after the fact
 - **Materials**: base color, roughness, metallic; flat or smooth shading
@@ -26,6 +29,9 @@ It runs in **Safari on iPad** (no App Store, no Mac, no fees) and also as a desk
 1. Open the app's web address in **Safari** (see "Publish it for free" below).
 2. Tap **Share → Add to Home Screen**. It now opens full screen like a normal app and works offline.
 
+The app **updates itself**: when a new version is published it notices within a few minutes (or as
+soon as you reopen it), waits until you are not touching the screen, saves your work and reloads.
+
 ### Touch controls
 
 | Gesture | Action |
@@ -37,6 +43,23 @@ It runs in **Safari on iPad** (no App Store, no Mac, no fees) and also as a desk
 | Drag gizmo center | Move freely / rotate on screen / scale evenly |
 | ✋ 🔍 buttons (top-right) | Drag to pan / zoom with one finger |
 | Axis ball (top-right) | Drag to orbit, tap a ball to look along that axis |
+
+### Sculpting with the Apple Pencil
+
+Add **Sculpt Ball** (or use any object) and tap **Sculpt Mode**. Then:
+
+| Input | Action |
+| --- | --- |
+| Apple Pencil | Sculpt; press harder for a stronger stroke (and a bigger brush, if turned on) |
+| One finger | Orbit (only the pencil sculpts, so a resting palm does nothing) |
+| Two fingers | Pan / zoom / twist |
+| Two-finger tap / three-finger tap | Undo / redo |
+| Hold **≈ Smooth** or **± Invert** with the other hand | Smooth or invert while held; tap to latch |
+| Size / Str. sliders (top-left) | Brush size and strength |
+
+The **Brush** panel on the right has the pressure curve, stabilizer, auto-smooth, mirror axes,
+"front faces only", and an option to sculpt with a finger too. Big sculpts are autosaved in the
+browser's IndexedDB storage.
 
 A hardware keyboard works too (Blender-style keys: Tab, G/R/S, E, I, X, Shift+D, Ctrl+Z, …).
 See **Help → Touch & keyboard controls** in the app.
@@ -77,6 +100,11 @@ cargo test
 | `src/mesh.rs` | Polygon mesh, primitives and all modeling operations (extrude, inset, Catmull–Clark, OBJ…) |
 | `src/scene.rs` | Objects, transforms, materials, modifiers |
 | `src/camera.rs` | Orbit camera, projection and picking rays |
+| `src/sculpt.rs` | Sculpt engine: BVH raycasts, brushes, mirror, incremental normals |
+| `src/pen.rs` | Apple Pencil input (pressure, 240 Hz coalesced samples, palm rejection) |
+| `src/update.rs` | Automatic updates: notices a newly published version and reloads into it |
+| `src/store.rs` | IndexedDB autosave for large scenes |
+| `src/app/sculpt_ui.rs` | Sculpt mode UI, strokes and gestures |
 | `src/render.rs` | WebGL2 / OpenGL renderer (shaded meshes, outlines, grid, overlays) |
 | `src/app.rs` | User interface, tools, gestures, gizmo, undo |
 | `src/io.rs` | File open/save on web and desktop |
