@@ -24,10 +24,12 @@ pub enum Brush {
     Pinch,
     Crease,
     Grab,
+    SnakeHook,
+    Mask,
 }
 
 impl Brush {
-    pub const ALL: [Brush; 8] = [
+    pub const ALL: [Brush; 10] = [
         Brush::Draw,
         Brush::Clay,
         Brush::Inflate,
@@ -36,6 +38,8 @@ impl Brush {
         Brush::Pinch,
         Brush::Crease,
         Brush::Grab,
+        Brush::SnakeHook,
+        Brush::Mask,
     ];
 
     pub fn index(self) -> usize {
@@ -52,6 +56,8 @@ impl Brush {
             Brush::Pinch => "Pinch",
             Brush::Crease => "Crease",
             Brush::Grab => "Grab",
+            Brush::SnakeHook => "Snake Hook",
+            Brush::Mask => "Mask",
         }
     }
 
@@ -65,6 +71,8 @@ impl Brush {
             Brush::Pinch => "⊳⊲",
             Brush::Crease => "⌄",
             Brush::Grab => "✋",
+            Brush::SnakeHook => "〰",
+            Brush::Mask => "▒",
         }
     }
 
@@ -78,11 +86,13 @@ impl Brush {
             Brush::Pinch => "Pulls the surface towards the stroke, sharpening ridges (inverted: spreads).",
             Brush::Crease => "Cuts a sharp groove (inverted: a sharp ridge).",
             Brush::Grab => "Drags a whole region of the surface with the pencil.",
+            Brush::SnakeHook => "Pulls the surface out along the stroke: horns, tentacles, spikes.",
+            Brush::Mask => "Paints a mask (dark) that protects the surface from the other brushes (inverted: erases it).",
         }
     }
 
     pub fn can_invert(self) -> bool {
-        !matches!(self, Brush::Smooth | Brush::Grab)
+        !matches!(self, Brush::Smooth | Brush::Grab | Brush::SnakeHook)
     }
 
     fn default_strength(self) -> f32 {
@@ -95,6 +105,8 @@ impl Brush {
             Brush::Pinch => 0.5,
             Brush::Crease => 0.5,
             Brush::Grab => 1.0,
+            Brush::SnakeHook => 1.0,
+            Brush::Mask => 0.8,
         }
     }
 }
@@ -105,8 +117,9 @@ pub struct BrushSettings {
     pub brush: Brush,
     /// Brush radius in screen points.
     pub radius: f32,
-    /// Strength per brush, 0..1 (indexed by [`Brush::index`]).
-    pub strength: [f32; 8],
+    /// Strength per brush, 0..1 (indexed by [`Brush::index`]). A list rather than an array, so
+    /// settings saved before a brush existed still load.
+    pub strength: Vec<f32>,
     pub pressure_radius: bool,
     pub pressure_strength: bool,
     /// Pressure response: values above 1 need a firmer press, below 1 a lighter one.
@@ -129,7 +142,7 @@ impl Default for BrushSettings {
         Self {
             brush: Brush::Draw,
             radius: 50.0,
-            strength: Brush::ALL.map(Brush::default_strength),
+            strength: Brush::ALL.map(Brush::default_strength).to_vec(),
             pressure_radius: false,
             pressure_strength: true,
             pressure_curve: 1.0,
@@ -144,7 +157,22 @@ impl Default for BrushSettings {
 }
 
 impl BrushSettings {
+    fn fill_strengths(&mut self) {
+        while self.strength.len() < Brush::ALL.len() {
+            self.strength
+                .push(Brush::ALL[self.strength.len()].default_strength());
+        }
+    }
+
+    pub fn strength(&self, brush: Brush) -> f32 {
+        self.strength
+            .get(brush.index())
+            .copied()
+            .unwrap_or_else(|| brush.default_strength())
+    }
+
     pub fn strength_mut(&mut self) -> &mut f32 {
+        self.fill_strengths();
         &mut self.strength[self.brush.index()]
     }
 
@@ -201,7 +229,10 @@ impl Bvh {
     fn build(positions: &[Vec3], tris: &[[u32; 3]]) -> Self {
         let centroids: Vec<Vec3> = tris
             .iter()
-            .map(|t| (positions[t[0] as usize] + positions[t[1] as usize] + positions[t[2] as usize]) / 3.0)
+            .map(|t| {
+                (positions[t[0] as usize] + positions[t[1] as usize] + positions[t[2] as usize])
+                    / 3.0
+            })
             .collect();
         let mut order: Vec<u32> = (0..tris.len() as u32).collect();
         let mut nodes: Vec<Node> = Vec::with_capacity(tris.len() / 4 + 1);
@@ -305,7 +336,13 @@ impl Bvh {
     }
 
     /// Updates the bounds of the leaves holding `tris_changed`, and their ancestors.
-    fn refit(&mut self, positions: &[Vec3], tris: &[[u32; 3]], tris_changed: &[u32], stamp: &mut Stamp) {
+    fn refit(
+        &mut self,
+        positions: &[Vec3],
+        tris: &[[u32; 3]],
+        tris_changed: &[u32],
+        stamp: &mut Stamp,
+    ) {
         stamp.next();
         let mut dirty: Vec<u32> = Vec::new();
         for &t in tris_changed {
@@ -410,6 +447,9 @@ pub struct SculptSession {
     nstamp: Stamp,
     face_count: usize,
     gpu: Option<Arc<MeshGpuData>>,
+    /// Per-vertex mask, 0 (free) .. 1 (fully protected from brushes).
+    mask: Vec<f32>,
+    has_mask: bool,
 }
 
 /// Compressed adjacency lists: `off[i]..off[i+1]` indexes `list` for item i.
@@ -442,10 +482,7 @@ impl SculptSession {
                 .flat_map(|(ti, t)| t.iter().map(move |&v| (v, ti as u32))),
         );
         let edges = mesh.edges();
-        let (nb_off, nb) = csr(
-            n,
-            edges.iter().flat_map(|&(a, b)| [(a, b), (b, a)]),
-        );
+        let (nb_off, nb) = csr(n, edges.iter().flat_map(|&(a, b)| [(a, b), (b, a)]));
         let indices = Arc::new(tris.iter().flatten().copied().collect::<Vec<u32>>());
         let bvh = Bvh::build(&mesh.positions, &tris);
         let mut s = Self {
@@ -465,6 +502,8 @@ impl SculptSession {
             bvh,
             face_count: mesh.faces.len(),
             gpu: None,
+            mask: vec![0.0; n],
+            has_mask: false,
         };
         s.recompute_all_normals();
         s
@@ -507,6 +546,7 @@ impl SculptSession {
             self.gpu = Some(Arc::new(MeshGpuData::indexed(
                 &self.positions,
                 &self.normals,
+                self.has_mask.then_some(self.mask.as_slice()),
                 self.indices.clone(),
             )));
         }
@@ -549,7 +589,10 @@ impl SculptSession {
         self.tstamp.next();
         let mut tris = Vec::new();
         for &v in moved {
-            let (a, b) = (self.vt_off[v as usize] as usize, self.vt_off[v as usize + 1] as usize);
+            let (a, b) = (
+                self.vt_off[v as usize] as usize,
+                self.vt_off[v as usize + 1] as usize,
+            );
             for k in a..b {
                 let t = self.vt[k];
                 if self.tstamp.mark(t) {
@@ -579,7 +622,13 @@ impl SculptSession {
             return None;
         }
         // Avoid 0 × ∞ = NaN in the slab test for rays parallel to an axis.
-        let safe = |d: f32| if d.abs() < 1e-12 { 1e-12f32.copysign(d) } else { d };
+        let safe = |d: f32| {
+            if d.abs() < 1e-12 {
+                1e-12f32.copysign(d)
+            } else {
+                d
+            }
+        };
         let inv = Vec3::ONE / Vec3::new(safe(dir.x), safe(dir.y), safe(dir.z));
         let mut best: Option<(f32, usize)> = None;
         let mut stack = vec![0u32];
@@ -637,6 +686,7 @@ impl SculptSession {
                             }
                         }
                         out.push((v, falloff(d2.sqrt() / radius)));
+                        // (The mask is applied by the brushes, so the Mask brush can see it.)
                     }
                 }
             } else {
@@ -669,13 +719,28 @@ impl SculptSession {
 
     fn apply_one(&mut self, brush: Brush, dab: Dab, settings: &BrushSettings) {
         let view = settings.front_only.then_some(dab.view_dir);
-        let verts = self.query(dab.center, dab.radius, view);
+        let mut verts = self.query(dab.center, dab.radius, view);
         if verts.is_empty() {
             return;
         }
+        if brush == Brush::Mask {
+            let amount = dab.strength.clamp(0.0, 1.0) * if dab.invert { -1.0 } else { 1.0 };
+            for &(v, w) in &verts {
+                let m = &mut self.mask[v as usize];
+                *m = (*m + amount * w).clamp(0.0, 1.0);
+            }
+            self.has_mask = true;
+            self.gpu = None;
+            return;
+        }
+        self.apply_mask(&mut verts);
         let r = dab.radius;
         let s = dab.strength.clamp(0.0, 1.0);
-        let sign = if dab.invert && brush.can_invert() { -1.0 } else { 1.0 };
+        let sign = if dab.invert && brush.can_invert() {
+            -1.0
+        } else {
+            1.0
+        };
 
         // Area normal and center: the average surface under the brush.
         let (mut an, mut ac, mut wsum) = (Vec3::ZERO, Vec3::ZERO, 0.0);
@@ -722,7 +787,7 @@ impl SculptSession {
                     let avg = self.neighbor_average(v);
                     p + (avg - p) * (s * w).min(1.0)
                 }
-                Brush::Grab => p,
+                Brush::Grab | Brush::SnakeHook | Brush::Mask => p,
             };
             new_pos.push((v, q));
         }
@@ -746,15 +811,87 @@ impl SculptSession {
         self.after_move(&moved);
     }
 
+    /// Scales brush weights by how unmasked each vertex is.
+    fn apply_mask(&self, verts: &mut [(u32, f32)]) {
+        if self.has_mask {
+            for (v, w) in verts.iter_mut() {
+                *w *= 1.0 - self.mask[*v as usize];
+            }
+        }
+    }
+
+    pub fn has_mask(&self) -> bool {
+        self.has_mask && self.mask.iter().any(|&m| m > 0.0)
+    }
+
+    pub fn clear_mask(&mut self) {
+        self.mask.fill(0.0);
+        self.has_mask = false;
+        self.gpu = None;
+    }
+
+    pub fn invert_mask(&mut self) {
+        for m in &mut self.mask {
+            *m = 1.0 - *m;
+        }
+        self.has_mask = true;
+        self.gpu = None;
+    }
+
     /// Captures the region under the brush for a Grab stroke.
     pub fn grab_begin(&mut self, center: Vec3, radius: f32, settings: &BrushSettings) -> GrabState {
         let mut verts = Vec::new();
         for m in mirrors(settings.symmetry) {
-            for (v, w) in self.query(center * m, radius, None) {
+            let mut found = self.query(center * m, radius, None);
+            self.apply_mask(&mut found);
+            for (v, w) in found {
                 verts.push((v, w, self.positions[v as usize], m));
             }
         }
         GrabState { verts }
+    }
+
+    /// Snake Hook: moves the surface around `center` by `delta` (local space), in steps that
+    /// follow the tip as it is pulled out.
+    pub fn snake_hook(
+        &mut self,
+        center: Vec3,
+        radius: f32,
+        delta: Vec3,
+        strength: f32,
+        settings: &BrushSettings,
+    ) {
+        // Long moves in small steps, so the pulled part stays round instead of tearing.
+        let steps = ((delta.length() / (radius * 0.2).max(1e-6)).ceil() as usize).clamp(1, 32);
+        let step = delta / steps as f32;
+        let mut c = center;
+        let s = strength.clamp(0.0, 1.0);
+        for _ in 0..steps {
+            let mut moved = Vec::new();
+            for m in mirrors(settings.symmetry) {
+                let mut verts = self.query(c * m, radius, None);
+                self.apply_mask(&mut verts);
+                for (v, w) in verts {
+                    self.positions[v as usize] += step * m * (w * s);
+                    moved.push(v);
+                }
+            }
+            if settings.auto_smooth > 0.0 {
+                let a = settings.auto_smooth.clamp(0.0, 1.0) * 0.5;
+                let smoothed: Vec<(u32, Vec3)> = moved
+                    .iter()
+                    .map(|&v| {
+                        let p = self.positions[v as usize];
+                        (v, p + (self.neighbor_average(v) - p) * a)
+                    })
+                    .collect();
+                for (v, q) in smoothed {
+                    self.positions[v as usize] = q;
+                }
+            }
+            self.after_move(&moved);
+            c += step * s;
+        }
     }
 
     /// Moves the grabbed region by `delta` (local space) from where it started.
@@ -810,9 +947,7 @@ mod tests {
     fn raycast_hits_sphere_front() {
         let mesh = Mesh::quad_sphere(1.0, 3);
         let s = SculptSession::new(1, &mesh);
-        let (t, p, n) = s
-            .raycast(Vec3::new(0.0, -5.0, 0.0), Vec3::Y)
-            .expect("hit");
+        let (t, p, n) = s.raycast(Vec3::new(0.0, -5.0, 0.0), Vec3::Y).expect("hit");
         assert!((t - 4.0).abs() < 0.05, "t = {t}");
         assert!((p.y + 1.0).abs() < 0.05);
         assert!(n.y < -0.9);
@@ -894,6 +1029,58 @@ mod tests {
     }
 
     #[test]
+    fn mask_protects_surface() {
+        let mesh = Mesh::quad_sphere(1.0, 4);
+        let mut s = SculptSession::new(1, &mesh);
+        let settings = BrushSettings {
+            symmetry: [false; 3],
+            ..Default::default()
+        };
+        let dab = Dab {
+            center: Vec3::new(0.0, -1.0, 0.0),
+            radius: 0.5,
+            strength: 1.0,
+            view_dir: Vec3::Y,
+            invert: false,
+        };
+        for _ in 0..10 {
+            s.apply(Brush::Mask, dab, &settings);
+        }
+        assert!(s.has_mask());
+        let before = s.positions.clone();
+        let draw = Dab { radius: 0.3, ..dab };
+        for _ in 0..10 {
+            s.apply(Brush::Draw, draw, &settings);
+        }
+        assert_eq!(before, s.positions, "a fully masked area must not move");
+        s.invert_mask();
+        s.apply(Brush::Draw, draw, &settings);
+        assert_ne!(before, s.positions, "after inverting, the area is free");
+        s.clear_mask();
+        assert!(!s.has_mask());
+    }
+
+    #[test]
+    fn snake_hook_pulls_out_a_horn() {
+        let mesh = Mesh::quad_sphere(1.0, 4);
+        let mut s = SculptSession::new(1, &mesh);
+        let settings = BrushSettings {
+            symmetry: [false; 3],
+            ..Default::default()
+        };
+        let mut c = Vec3::new(0.0, 0.0, 1.0);
+        for _ in 0..10 {
+            let d = Vec3::new(0.0, 0.0, 0.15);
+            s.snake_hook(c, 0.35, d, 1.0, &settings);
+            c += d;
+        }
+        let top = s.raycast(Vec3::new(0.0, 0.0, 9.0), -Vec3::Z).unwrap().1;
+        assert!(top.z > 2.0, "the tip should be pulled far out: {top:?}");
+        let side = s.raycast(Vec3::new(9.0, 0.0, 0.0), -Vec3::X).unwrap().1;
+        assert!((side.x - 1.0).abs() < 0.05, "the rest stays put: {side:?}");
+    }
+
+    #[test]
     fn grab_moves_region() {
         let mesh = Mesh::quad_sphere(1.0, 4);
         let mut s = SculptSession::new(1, &mesh);
@@ -931,7 +1118,13 @@ mod bench {
                 let a = i as f32 * 0.01;
                 let (o, d) = (Vec3::new(a.sin() * 0.5, -5.0, a.cos() * 0.5), Vec3::Y);
                 let (_, hit, _) = s.raycast(o, d).unwrap();
-                let dab = Dab { center: hit, radius: 0.15, strength: 0.5, view_dir: d, invert: false };
+                let dab = Dab {
+                    center: hit,
+                    radius: 0.15,
+                    strength: 0.5,
+                    view_dir: d,
+                    invert: false,
+                };
                 s.apply(Brush::Draw, dab, &settings);
             }
             let per = t.elapsed() / n;

@@ -61,7 +61,9 @@ mod imp {
 
     async fn fetch(url: &str) -> Result<web_sys::Response, JsValue> {
         let window = web_sys::window().ok_or("no window")?;
-        let resp: web_sys::Response = JsFuture::from(window.fetch_with_str(url)).await?.dyn_into()?;
+        let resp: web_sys::Response = JsFuture::from(window.fetch_with_str(url))
+            .await?
+            .dyn_into()?;
         if !resp.ok() {
             return Err("not ok".into());
         }
@@ -72,12 +74,18 @@ mod imp {
         // A unique address skips the browser cache, so we see what the server has now.
         let url = format!("index.html?update-check={}", js_sys::Date::now() as u64);
         let resp = fetch(&url).await?;
-        Ok(JsFuture::from(resp.text()?).await?.as_string().unwrap_or_default())
+        Ok(JsFuture::from(resp.text()?)
+            .await?
+            .as_string()
+            .unwrap_or_default())
     }
 
     /// Downloads the new version's files, so switching to it is instant and works offline.
     async fn download(page: &str) -> Result<(), JsValue> {
-        for name in [super::wasm_name(page), super::js_name(page)].into_iter().flatten() {
+        for name in [super::wasm_name(page), super::js_name(page)]
+            .into_iter()
+            .flatten()
+        {
             let resp = fetch(name).await?;
             JsFuture::from(resp.array_buffer()?).await?;
         }
@@ -107,7 +115,9 @@ mod imp {
     }
 
     pub fn install(ctx: &egui::Context) {
-        let Some(window) = web_sys::window() else { return };
+        let Some(window) = web_sys::window() else {
+            return;
+        };
         if window.location().protocol().ok().as_deref() == Some("file:") {
             return;
         }

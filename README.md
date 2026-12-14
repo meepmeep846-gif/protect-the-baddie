@@ -12,8 +12,8 @@ It runs in **Safari on iPad** (no App Store, no Mac, no fees) and also as a desk
   apply transform, origin to geometry
 - **Edit mode** with vertex / edge / face selection: extrude, inset, subdivide, smooth, spin,
   merge, fill, triangulate, flip / recalculate normals, delete, select linked, box select
-- **Sculpt mode** built for the Apple Pencil: Draw, Clay, Inflate, Smooth, Flatten, Pinch, Crease
-  and Grab brushes, pencil pressure, X/Y/Z mirror, stroke stabilizer, auto-smooth, palm rejection,
+- **Sculpt mode** built for the Apple Pencil: Draw, Clay, Inflate, Smooth, Flatten, Pinch, Crease,
+  Grab, Snake Hook and Mask brushes, pencil pressure, X/Y/Z mirror, stroke stabilizer, auto-smooth, palm rejection,
   a "Sculpt Ball" primitive with up to ~100k faces, and subdivide while sculpting
 - **Modifiers**: Mirror (X) and Catmull–Clark subdivision surface (0–3 levels), non-destructive
 - **"Adjust last operation" panel**: tweak extrude distance, primitive size/segments, array count… after the fact
@@ -21,6 +21,9 @@ It runs in **Safari on iPad** (no App Store, no Mac, no fees) and also as a desk
 - **Viewport**: orbit / pan / zoom, axis navigation ball, perspective / orthographic, floor grid,
   X-ray and wireframe modes, selection outlines
 - Undo / redo, snapping, numeric transform fields
+- Selecting an object smoothly turns the camera to it (can be switched off in View)
+- Hide objects, show only the selection, show all
+- Save a picture of the 3D view as PNG
 - **Files**: autosave in the browser, save/open project files (`.polyforge.json`), import / export OBJ
   (opens in most other 3D apps and 3D-printing slicers)
 

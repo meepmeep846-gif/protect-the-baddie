@@ -58,10 +58,19 @@ impl MeshGpuData {
     }
 
     /// Indexed geometry with shared smooth vertices: positions and normals per vertex.
-    pub fn indexed(positions: &[Vec3], normals: &[Vec3], indices: Arc<Vec<u32>>) -> Self {
+    ///
+    /// A sculpt mask (0..1 per vertex) is drawn darker. It travels in the length of the third
+    /// vector (normally the unit smooth normal): length 1 + mask.
+    pub fn indexed(
+        positions: &[Vec3],
+        normals: &[Vec3],
+        mask: Option<&[f32]>,
+        indices: Arc<Vec<u32>>,
+    ) -> Self {
         let mut data = Vec::with_capacity(positions.len() * TRI_STRIDE);
-        for (p, n) in positions.iter().zip(normals) {
-            data.extend_from_slice(&[p.x, p.y, p.z, n.x, n.y, n.z, n.x, n.y, n.z]);
+        for (i, (p, n)) in positions.iter().zip(normals).enumerate() {
+            let m = n * (1.0 + mask.map_or(0.0, |m| m[i]));
+            data.extend_from_slice(&[p.x, p.y, p.z, n.x, n.y, n.z, m.x, m.y, m.z]);
         }
         Self {
             tris: data,
@@ -175,7 +184,9 @@ uniform mat4 u_model;
 uniform mat3 u_normal_mat;
 out vec3 v_normal;
 out vec3 v_world;
+out float v_mask;
 void main() {
+    v_mask = clamp(length(a_smooth) - 1.0, 0.0, 1.0);
     v_normal = u_normal_mat * a_normal;
     v_world = (u_model * vec4(a_pos, 1.0)).xyz;
     gl_Position = u_mvp * vec4(a_pos, 1.0);
@@ -186,6 +197,7 @@ const MESH_FS: &str = r#"
 precision highp float;
 in vec3 v_normal;
 in vec3 v_world;
+in float v_mask;
 uniform vec4 u_color;
 uniform vec3 u_eye;
 uniform vec3 u_key;
@@ -216,6 +228,7 @@ void main() {
     vec3 c = diffuse * (hemi + key * vec3(0.85, 0.83, 0.80) + fill * vec3(0.18, 0.2, 0.24))
            + spec * spec_col + refl + rim;
     if (facing < 0.0) { c *= 0.75; }
+    c = mix(c, c * 0.28, smoothstep(0.02, 1.0, v_mask));
     out_color = vec4(pow(max(c, vec3(0.0)), vec3(1.0 / 2.2)), u_color.a);
 }
 "#;

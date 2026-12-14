@@ -201,6 +201,8 @@ pub struct ViewSettings {
     pub ui_scale: f32,
     pub move_step: f32,
     pub rotate_step: f32,
+    /// Smoothly turn the camera toward an object when it is selected.
+    pub focus_selected: bool,
 }
 
 impl Default for ViewSettings {
@@ -216,6 +218,7 @@ impl Default for ViewSettings {
             ui_scale: 1.0,
             move_step: 0.25,
             rotate_step: 15.0,
+            focus_selected: true,
         }
     }
 }
@@ -281,6 +284,33 @@ enum Drag {
     Gesture,
 }
 
+/// A smooth camera move (focus on an object, frame selected).
+struct CameraAnim {
+    from_target: Vec3,
+    to_target: Vec3,
+    from_distance: f32,
+    to_distance: f32,
+    start: f64,
+}
+
+const CAMERA_ANIM_SECS: f64 = 0.35;
+
+/// A finger, pencil or mouse press in the viewport, to tell taps from drags ourselves: more
+/// forgiving than egui's click (a tap may wobble a bit, or be held a little longer).
+struct Press {
+    origin: Vec2,
+    start: f64,
+    moved: f32,
+    /// More than one finger was down at some point (a gesture, not a tap).
+    multi: bool,
+    /// The camera before the press, to undo the tiny orbit a wobbly tap causes.
+    camera: Camera,
+}
+
+/// How far a tap may wobble (points) and how long it may last (seconds).
+const TAP_SLOP: f32 = 16.0;
+const TAP_MAX_SECS: f64 = 2.0;
+
 /// What is driving the current sculpt stroke.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum StrokeSource {
@@ -303,6 +333,9 @@ struct SculptStroke {
     started: f64,
     /// Grab brush: the grabbed region, its world anchor, and the screen start.
     grab: Option<(GrabState, Vec3, Vec2)>,
+    /// Snake Hook brush: the tip being pulled (local space), its radius (local), and the
+    /// screen position it was last moved to.
+    snake: Option<(Vec3, f32, Vec2)>,
 }
 
 /// A finger on the screen (stylus touches are handled separately, see `pen`).
@@ -389,6 +422,13 @@ pub struct PolyforgeApp {
     update_saved: bool,
     /// The mode to return to once the last session is fully restored.
     restore_mode: Option<Mode>,
+    camera_anim: Option<CameraAnim>,
+    press: Option<Press>,
+    /// Screenshot: 1 = requested, 2 = waiting for the image. Overlays are hidden meanwhile.
+    shot: u8,
+    /// The viewport's last rectangle (points), to crop screenshots.
+    viewport_rect: Rect,
+    shot_image: Arc<Mutex<Option<Arc<egui::ColorImage>>>>,
 }
 
 /// Memory the undo history may use before old steps are dropped.
@@ -491,6 +531,11 @@ impl PolyforgeApp {
             busy_until: 0.0,
             update_saved: false,
             restore_mode: None,
+            camera_anim: None,
+            press: None,
+            shot: 0,
+            viewport_rect: Rect::NOTHING,
+            shot_image: Default::default(),
         };
         if let Some(storage) = cc.storage {
             if let Some(saved) = eframe::get_value::<SavedState>(storage, APP_KEY) {
@@ -982,8 +1027,133 @@ impl PolyforgeApp {
         for p in &pts {
             radius = radius.max(p.distance(c));
         }
-        self.camera.target = c;
-        self.camera.distance = (radius * 2.0 / (self.camera.fov_y * 0.5).tan()).max(1.0);
+        let distance = (radius * 2.0 / (self.camera.fov_y * 0.5).tan()).max(1.0);
+        self.animate_camera(c, distance);
+    }
+
+    /// Distance at which a sphere of this radius fills the view comfortably.
+    fn fit_distance(&self, radius: f32) -> f32 {
+        radius / (self.camera.fov_y * 0.5).sin() * 1.25
+    }
+
+    /// Smoothly turns the camera toward an object, zooming only as far as needed to see it well.
+    fn focus_on(&mut self, id: u64) {
+        let Some(o) = self.scene.get(id) else { return };
+        let (center, radius) = (o.world_center(), o.world_radius());
+        let fit = self.fit_distance(radius);
+        let distance = self.camera.distance.clamp(fit, fit * 3.0);
+        self.animate_camera(center, distance);
+    }
+
+    fn hide_selected(&mut self) {
+        let sel = self.scene.selected.clone();
+        if sel.is_empty() {
+            return;
+        }
+        self.object_edit("Hidden", |s| {
+            for o in s.objects.iter_mut().filter(|o| sel.contains(&o.id)) {
+                o.visible = false;
+            }
+            s.deselect_all();
+        });
+    }
+
+    fn isolate_selected(&mut self) {
+        let sel = self.scene.selected.clone();
+        if sel.is_empty() {
+            return;
+        }
+        self.object_edit("Showing only the selection", |s| {
+            for o in &mut s.objects {
+                o.visible = sel.contains(&o.id);
+            }
+        });
+    }
+
+    fn show_all(&mut self) {
+        if self.scene.objects.iter().all(|o| o.visible) {
+            return;
+        }
+        self.object_edit("Showing everything", |s| {
+            for o in &mut s.objects {
+                o.visible = true;
+            }
+        });
+    }
+
+    /// Takes a screenshot requested earlier: crops it to the 3D view and saves it as a PNG.
+    fn take_screenshot(&mut self, ctx: &egui::Context) {
+        if self.shot == 1 {
+            let slot = self.shot_image.clone();
+            let c = ctx.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                egui::ScreenshotCallback::new(move |image| {
+                    if let Ok(mut s) = slot.lock() {
+                        *s = Some(image);
+                    }
+                    c.request_repaint();
+                }),
+            ));
+            self.shot = 2;
+            ctx.request_repaint();
+            return;
+        }
+        if self.shot != 2 {
+            return;
+        }
+        let image = self.shot_image.lock().ok().and_then(|mut s| s.take());
+        let Some(image) = image else {
+            return;
+        };
+        self.shot = 0;
+        let ppp = ctx.pixels_per_point();
+        let [w, h] = image.resolution();
+        let r = self.viewport_rect;
+        let x0 = ((r.min.x * ppp).round().max(0.0) as usize).min(w);
+        let y0 = ((r.min.y * ppp).round().max(0.0) as usize).min(h);
+        let x1 = ((r.max.x * ppp).round().max(0.0) as usize).clamp(x0, w);
+        let y1 = ((r.max.y * ppp).round().max(0.0) as usize).clamp(y0, h);
+        let (cw, ch) = (x1 - x0, y1 - y0);
+        if cw == 0 || ch == 0 {
+            self.status = "Could not take the picture.".into();
+            return;
+        }
+        let mut rgba = Vec::with_capacity(cw * ch * 4);
+        for y in y0..y1 {
+            for c in &image.pixels()[y * w + x0..y * w + x1] {
+                rgba.extend_from_slice(&[c.r(), c.g(), c.b(), 255]);
+            }
+        }
+        match encode_png(cw as u32, ch as u32, &rgba) {
+            Ok(bytes) => {
+                self.status = io::save_file("polyforge.png", &bytes).unwrap_or_else(|e| e);
+            }
+            Err(e) => self.status = format!("Could not save the picture: {e}"),
+        }
+    }
+
+    fn animate_camera(&mut self, target: Vec3, distance: f32) {
+        self.camera_anim = Some(CameraAnim {
+            from_target: self.camera.target,
+            to_target: target,
+            from_distance: self.camera.distance,
+            to_distance: distance.clamp(0.05, 5000.0),
+            start: self.frame_time,
+        });
+    }
+
+    fn step_camera_anim(&mut self, ctx: &egui::Context) {
+        let Some(a) = &self.camera_anim else { return };
+        let t = ((self.frame_time - a.start) / CAMERA_ANIM_SECS).clamp(0.0, 1.0) as f32;
+        let e = t * t * (3.0 - 2.0 * t);
+        self.camera.target = a.from_target.lerp(a.to_target, e);
+        // Zoom evenly (in log space), so it feels the same near and far.
+        self.camera.distance = a.from_distance * (a.to_distance / a.from_distance).powf(e);
+        if t >= 1.0 {
+            self.camera_anim = None;
+        } else {
+            ctx.request_repaint();
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1084,7 +1254,9 @@ impl PolyforgeApp {
             let Some((saved_at, bytes)) = self.scene_inbox.borrow_mut().take() else {
                 return;
             };
-            let Some(min) = self.accept_stored_after.take() else { return };
+            let Some(min) = self.accept_stored_after.take() else {
+                return;
+            };
             // Only if it is newer than what was restored and nothing has been edited since.
             if saved_at >= min && !bytes.is_empty() && self.undo.is_empty() {
                 match serde_json::from_slice::<Scene>(&bytes) {
@@ -1258,6 +1430,9 @@ impl PolyforgeApp {
                             }
                         } else {
                             self.scene.select_only(id);
+                        }
+                        if self.settings.focus_selected && self.scene.selected.contains(&id) {
+                            self.focus_on(id);
                         }
                         let name = self
                             .scene
@@ -1695,6 +1870,8 @@ impl PolyforgeApp {
                         }
                     })
                 }
+                Key::H if mods.alt => self.show_all(),
+                Key::H if mods.shift => self.isolate_selected(),
                 Key::H => self.settings.xray = !self.settings.xray,
                 _ => {}
             }
@@ -1739,6 +1916,11 @@ impl PolyforgeApp {
                 }
                 if ui.button("Export OBJ (selected)").clicked() {
                     self.export_obj(true);
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Save picture (PNG)").clicked() {
+                    self.shot = 1;
                     ui.close();
                 }
             });
@@ -1813,6 +1995,10 @@ impl PolyforgeApp {
                 ui.checkbox(&mut self.settings.grid, "Floor grid");
                 ui.checkbox(&mut self.settings.xray, "X-ray (see through)");
                 ui.checkbox(&mut self.settings.wireframe, "Wireframe shading");
+                ui.checkbox(
+                    &mut self.settings.focus_selected,
+                    "Focus camera on selection",
+                );
                 ui.checkbox(&mut self.camera.ortho, "Orthographic");
                 ui.checkbox(&mut self.settings.show_tools, "Toolbar");
                 ui.checkbox(&mut self.settings.show_props, "Properties panel");
@@ -1873,9 +2059,8 @@ impl PolyforgeApp {
             }
             if self.mode != Mode::Sculpt {
                 ui.separator();
-                ui.toggle_value(&mut self.settings.extend, "＋ Multi-select").on_hover_text(
-                    "Taps add to / remove from the selection (like holding Shift)",
-                );
+                ui.toggle_value(&mut self.settings.extend, "＋ Multi-select")
+                    .on_hover_text("Taps add to / remove from the selection (like holding Shift)");
                 ui.toggle_value(&mut self.settings.snap, "Snap")
                     .on_hover_text("Move, rotate and scale in steps");
             }
@@ -1940,6 +2125,31 @@ impl PolyforgeApp {
             self.object_edit("Joined", |s| {
                 s.join_selected();
             });
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .add_enabled(has_sel, egui::Button::new("Hide selected"))
+            .clicked()
+        {
+            self.hide_selected();
+            ui.close();
+        }
+        if ui
+            .add_enabled(has_sel, egui::Button::new("Show only selected  (Shift+H)"))
+            .clicked()
+        {
+            self.isolate_selected();
+            ui.close();
+        }
+        if ui
+            .add_enabled(
+                self.scene.objects.iter().any(|o| !o.visible),
+                egui::Button::new("Show all  (Alt+H)"),
+            )
+            .clicked()
+        {
+            self.show_all();
             ui.close();
         }
         ui.separator();
@@ -2312,6 +2522,9 @@ impl PolyforgeApp {
                 }
             } else {
                 self.scene.select_only(id);
+            }
+            if self.settings.focus_selected && self.scene.selected.contains(&id) {
+                self.focus_on(id);
             }
         }
         if let Some(id) = start_rename {
@@ -2688,7 +2901,7 @@ impl PolyforgeApp {
             ui.heading("Touch (iPad)");
             ui.label("• One finger on empty space: orbit the view");
             ui.label("• Two fingers: pan; pinch: zoom");
-            ui.label("• Tap: select. Turn on “＋ Multi-select” to add to the selection");
+            ui.label("• Tap: select (the camera turns to it; switch off in View). Turn on “＋ Multi-select” to add to the selection");
             ui.label("• Move / Rotate / Scale tools: drag the colored gizmo handles (center = free)");
             ui.label("• Navigation buttons (top-right): drag ✋ to pan, 🔍 to zoom; tap axis balls to look along an axis");
             ui.label("• After Extrude, Inset, Add etc. tweak values in the “Adjust” panel (bottom-left)");
@@ -2700,6 +2913,8 @@ impl PolyforgeApp {
             ui.label("• Two-finger tap: undo · three-finger tap: redo");
             ui.label("• Hold “≈ Smooth” or “± Invert” (left) with a finger while sculpting, or tap to latch");
             ui.label("• Size and strength sliders sit on the left edge of the view");
+            ui.label("• Mask brush: paint areas dark to protect them from the other brushes (Sculpt → Clear / Invert mask)");
+            ui.label("• Snake Hook brush: pull horns, tentacles and spikes out of the surface");
             ui.separator();
             ui.heading("Keyboard / mouse");
             ui.label("Left-drag empty space: orbit · Right/middle-drag: pan · Wheel: zoom");
@@ -2707,8 +2922,9 @@ impl PolyforgeApp {
             ui.label("W select · B box · G move · R rotate · S scale (hold Ctrl to snap, Shift for precision)");
             ui.label("A select all · Alt+A none · X/Delete delete · Shift+D duplicate");
             ui.label("E extrude · I inset · M merge · L select linked · F frame selected · H x-ray");
+            ui.label("Shift+H show only selected · Alt+H show all · File → Save picture (PNG)");
             ui.label("Ctrl+Z undo · Ctrl+Shift+Z redo · Ctrl+S save project · Esc cancel drag");
-            ui.label("Sculpt: X draw · C clay · Shift+C crease · I inflate · S smooth · T flatten · P pinch · G grab");
+            ui.label("Sculpt: X draw · C clay · Shift+C crease · I inflate · S smooth · T flatten · P pinch · G grab · K snake hook · M mask");
             ui.label("Sculpt: [ / ] brush size · hold Shift to smooth, Ctrl to invert · drag off the model to orbit");
         });
         egui::Window::new("About Polyforge").open(&mut self.show_about).show(ctx, |ui| {
@@ -2723,6 +2939,7 @@ impl PolyforgeApp {
 
     fn viewport(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
+        self.viewport_rect = rect;
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         let ctx = ui.ctx().clone();
         let view = self
@@ -2740,6 +2957,15 @@ impl PolyforgeApp {
         let (shift, ctrl, fine) =
             ctx.input(|i| (i.modifiers.shift, i.modifiers.command, i.modifiers.shift));
         let multi = ctx.multi_touch();
+        // Moving the camera yourself stops a camera animation.
+        if (response.dragged() && !matches!(self.drag, Some(Drag::Transform(_))))
+            || multi.is_some()
+            || (response.hovered() && ctx.input(|i| i.smooth_scroll_delta.y != 0.0))
+        {
+            self.camera_anim = None;
+        }
+        let was_transform = matches!(self.drag, Some(Drag::Transform(_)));
+        let tap = self.track_press(&ctx, &response, nav_used);
 
         // --- Multi-touch: pan & pinch-zoom (cancels single-finger actions)
         if let Some(mt) = multi.filter(|m| m.num_touches >= 2) {
@@ -2840,15 +3066,18 @@ impl PolyforgeApp {
             }
         }
 
-        if response.clicked() && !nav_used {
-            if let Some(p) = pointer {
-                if self.hit_gizmo(&view, p).is_none() {
-                    self.handle_tap(&view, p, shift);
-                }
+        if let Some(press) = tap.filter(|_| !was_transform) {
+            if self.hit_gizmo(&view, press.origin).is_none() {
+                // Undo the tiny orbit the wobble of a tap may have caused.
+                self.camera.yaw = press.camera.yaw;
+                self.camera.pitch = press.camera.pitch;
+                self.handle_tap(&view, press.origin, shift);
             }
         }
-        // Right-click: quick deselect (desktop).
-        if response.secondary_clicked() {
+        // Right-click: quick deselect (desktop). Only a real mouse button: on a touch screen a
+        // long press also counts as a secondary click, and that used to clear the selection when
+        // you held a finger on an object a little too long.
+        if response.clicked_by(egui::PointerButton::Secondary) {
             self.select_all(0);
         }
 
@@ -2857,8 +3086,58 @@ impl PolyforgeApp {
             .camera
             .view_info(to_vec2(rect.min), Vec2::new(rect.width(), rect.height()));
         self.paint_3d(ui, rect, &view);
-        self.paint_overlays_2d(ui, rect, &view);
-        self.nav_widgets_paint(ui, rect, &view);
+        if self.shot == 0 {
+            self.paint_overlays_2d(ui, rect, &view);
+            self.nav_widgets_paint(ui, rect, &view);
+        }
+    }
+
+    /// Follows a press in the viewport and returns it when it ends as a tap.
+    fn track_press(
+        &mut self,
+        ctx: &egui::Context,
+        response: &egui::Response,
+        nav_used: bool,
+    ) -> Option<Press> {
+        let (pressed, released, pos, origin, touches) = ctx.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_released(),
+                i.pointer.interact_pos(),
+                i.pointer.press_origin(),
+                i.multi_touch().map_or(0, |m| m.num_touches),
+            )
+        });
+        if pressed {
+            self.press = None;
+            let start = origin.or(pos);
+            let on_viewport = start.is_some_and(|p| {
+                response.rect.contains(p) && ctx.layer_id_at(p) == Some(response.layer_id)
+            });
+            if on_viewport && !nav_used {
+                self.press = Some(Press {
+                    origin: start.map(to_vec2).unwrap_or_default(),
+                    start: self.frame_time,
+                    moved: 0.0,
+                    multi: false,
+                    camera: self.camera.clone(),
+                });
+            }
+        }
+        if let Some(p) = &mut self.press {
+            if let Some(pos) = pos {
+                p.moved = p.moved.max(to_vec2(pos).distance(p.origin));
+            }
+            if touches >= 2 || nav_used {
+                p.multi = true;
+            }
+        }
+        if released {
+            let p = self.press.take()?;
+            let quick = self.frame_time - p.start <= TAP_MAX_SECS;
+            return (!p.multi && p.moved <= TAP_SLOP && quick).then_some(p);
+        }
+        None
     }
 
     fn paint_3d(&mut self, ui: &mut egui::Ui, rect: Rect, view: &ViewInfo) {
@@ -2884,7 +3163,11 @@ impl PolyforgeApp {
             };
             let o = self.scene.get(id).unwrap();
             let selected = self.scene.selected.contains(&id);
-            let outline = if self.mode == Mode::Object && selected && !self.settings.wireframe {
+            let outline = if self.mode == Mode::Object
+                && selected
+                && !self.settings.wireframe
+                && self.shot == 0
+            {
                 Some(if self.scene.active == Some(id) {
                     ACTIVE_YELLOW
                 } else {
@@ -3300,10 +3583,7 @@ impl PolyforgeApp {
             ui.label(&self.status);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (mut v, mut f, mut t) = (0, 0, 0);
-                let sculpted = self
-                    .sculpt
-                    .as_ref()
-                    .filter(|_| self.mode == Mode::Sculpt);
+                let sculpted = self.sculpt.as_ref().filter(|_| self.mode == Mode::Sculpt);
                 for (id, c) in &self.cache {
                     if sculpted.is_some_and(|s| s.object == *id) {
                         continue;
@@ -3326,8 +3606,26 @@ impl PolyforgeApp {
     }
 }
 
+fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, png::EncodingError> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, width, height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header()?;
+        writer.write_image_data(rgba)?;
+    }
+    Ok(out)
+}
+
 fn setup_style(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
+    // Fingers and the Apple Pencil wobble a little when tapping: be forgiving, so a tap on a
+    // button inside a scrolling panel still counts as a tap and not as a tiny scroll.
+    ctx.options_mut(|o| {
+        o.input_options.max_click_dist = 12.0;
+        o.input_options.max_click_duration = 1.2;
+    });
     ctx.all_styles_mut(|style| {
         style.spacing.item_spacing = EVec2::new(8.0, 6.0);
         style.spacing.button_padding = EVec2::new(10.0, 6.0);
@@ -3381,6 +3679,7 @@ impl eframe::App for PolyforgeApp {
             self.applied_scale = self.settings.ui_scale;
         }
         self.frame_time = ctx.input(|i| i.time);
+        self.step_camera_anim(&ctx);
         self.handle_incoming_files(&ctx);
         self.take_stored_scene();
         self.handle_keys(&ctx);
@@ -3423,6 +3722,7 @@ impl eframe::App for PolyforgeApp {
         {
             self.edit_counter += 1;
         }
+        self.take_screenshot(&ctx);
     }
 
     /// Runs every frame, also while the app is in the background (when `ui` does not run).
@@ -3436,14 +3736,19 @@ impl eframe::App for PolyforgeApp {
         if self.stroke.is_some() || self.frame_time < self.busy_until {
             return;
         }
-        let light = serde_json::to_string(&(&self.camera, &self.settings, &self.brush))
-            .unwrap_or_default();
+        let light =
+            serde_json::to_string(&(&self.camera, &self.settings, &self.brush)).unwrap_or_default();
         let key = (self.edit_counter, light);
         if self.last_saved.as_ref() == Some(&key) {
             return;
         }
         let saved_at = crate::store::now_ms();
-        let verts: usize = self.scene.objects.iter().map(|o| o.mesh.positions.len()).sum();
+        let verts: usize = self
+            .scene
+            .objects
+            .iter()
+            .map(|o| o.mesh.positions.len())
+            .sum();
         let elsewhere = crate::store::SEPARATE_SCENE_STORE && verts > BIG_SCENE_VERTS;
         if crate::store::SEPARATE_SCENE_STORE {
             if let Ok(bytes) = serde_json::to_vec(&self.scene) {

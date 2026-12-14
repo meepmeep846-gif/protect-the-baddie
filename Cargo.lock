@@ -1932,6 +1932,7 @@ dependencies = [
  "glow 0.18.0",
  "js-sys",
  "log",
+ "png",
  "rfd",
  "serde",
  "serde_json",
