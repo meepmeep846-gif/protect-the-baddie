@@ -33,6 +33,14 @@ It runs in **Safari on iPad** (no App Store, no Mac, no fees) and also as a desk
 - Save a picture of the 3D view as PNG
 - **Files**: autosave in the browser, save/open project files (`.polyforge.json`), import / export OBJ
   (opens in most other 3D apps and 3D-printing slicers)
+- **2D drawing and animation** (tap **2D** at the top left), in the spirit of Blender's Grease Pencil:
+  pressure-sensitive lines with the Apple Pencil, eraser (points or whole strokes), fill bucket that
+  closes small gaps, eyedropper, line / polyline / arc / box / circle (filled or not), select,
+  move / rotate / scale, flip, smooth, simplify, arrange; layers (show, lock, opacity, reorder,
+  duplicate, merge down, rename); colors with a line and / or fill color; a timeline with keyframes
+  that hold until the next, playback, onion skin, additive drawing and automatic inbetweens;
+  canvas size presets and background; export as PNG, transparent PNG, animated PNG, SVG and
+  animated SVG. Drawings are saved with the project and autosaved.
 - **ESP32**: switch, dim, move and read the parts wired to an ESP32 over Wi-Fi, and program it
   from steps (or as text). The program stays on the board and runs without the app. See below.
 
@@ -161,7 +169,9 @@ cargo test
 | `src/sculpt.rs` | Sculpt engine: BVH raycasts, brushes, mirror, incremental normals |
 | `src/pen.rs` | Apple Pencil input (pressure, 240 Hz coalesced samples, palm rejection) |
 | `src/update.rs` | Automatic updates: downloads a new version in the background and switches while hidden |
-| `src/store.rs` | IndexedDB autosave for large scenes |
+| `src/store.rs` | IndexedDB autosave for large scenes and 2D drawings |
+| `src/draw.rs` | 2D drawings: layers, keyframes, strokes, fill bucket, inbetweens, PNG / SVG export |
+| `src/app/draw2d.rs` | The 2D workspace: tools, canvas, layers, colors, timeline |
 | `src/app/sculpt_ui.rs` | Sculpt mode UI, strokes and gestures |
 | `src/app/glass.rs` | Liquid-glass buttons, chips, panels and the animated vector icons |
 | `src/render.rs` | WebGL2 / OpenGL renderer (shaded meshes, outlines, grid, overlays) |
