@@ -11,7 +11,8 @@ use egui::{Color32, Pos2, Rect, Stroke as EStroke, TouchPhase, Vec2 as EVec2};
 use glam::{Vec2, Vec3};
 
 use super::{
-    to_pos, to_vec2, Finger, Mode, PolyforgeApp, QuickButton, SculptStroke, StrokeSource, TapGesture,
+    to_pos, to_vec2, Finger, Mode, PolyforgeApp, QuickButton, SculptStroke, StrokeSource,
+    TapGesture,
 };
 use crate::camera::ViewInfo;
 use crate::pen::{self, PenPhase};
@@ -85,9 +86,12 @@ impl PolyforgeApp {
     /// Subdivides the sculpted mesh for more detail.
     pub(super) fn sculpt_subdivide(&mut self, smooth: bool) {
         self.end_stroke();
-        let Some(o) = self.scene.active_object() else { return };
+        let Some(o) = self.scene.active_object() else {
+            return;
+        };
         if o.mesh.faces.len() > MAX_SUBDIVIDE_FACES {
-            self.status = "The mesh is already very dense: subdividing again would be too slow.".into();
+            self.status =
+                "The mesh is already very dense: subdividing again would be too slow.".into();
             return;
         }
         self.push_undo();
@@ -151,7 +155,10 @@ impl PolyforgeApp {
             self.pen_seen_at = now;
         }
         for s in samples {
-            let pen_stroke = matches!(self.stroke.as_ref().map(|s| s.source), Some(StrokeSource::Pen));
+            let pen_stroke = matches!(
+                self.stroke.as_ref().map(|s| s.source),
+                Some(StrokeSource::Pen)
+            );
             match s.phase {
                 PenPhase::Hover => self.pen_hover = Some(s.pos),
                 PenPhase::Down => {
@@ -204,7 +211,10 @@ impl PolyforgeApp {
             self.touch_seen_at = now;
         }
         let pen_busy = pen::is_down()
-            || matches!(self.stroke.as_ref().map(|s| s.source), Some(StrokeSource::Pen));
+            || matches!(
+                self.stroke.as_ref().map(|s| s.source),
+                Some(StrokeSource::Pen)
+            );
         for (id, phase, pos, force) in touches {
             if pen::is_ignored_touch(id) {
                 continue;
@@ -262,7 +272,11 @@ impl PolyforgeApp {
             || ctx.input(|i| i.any_touches())
             || now - self.pen_seen_at < 0.6
             || now - self.touch_seen_at < 0.6;
-        self.mouse_hover = if touch_recent { None } else { response.hover_pos() };
+        self.mouse_hover = if touch_recent {
+            None
+        } else {
+            response.hover_pos()
+        };
         if !touch_recent && !nav_used {
             self.mouse_input(&ctx, response, view, now);
         }
@@ -280,9 +294,11 @@ impl PolyforgeApp {
             .camera
             .view_info(to_vec2(rect.min), Vec2::new(rect.width(), rect.height()));
         self.paint_3d(ui, rect, &view);
-        self.paint_brush_cursor(ui, rect, now);
-        self.nav_widgets_paint(ui, rect, &view);
-        self.sculpt_quick_bar(&ctx, rect);
+        if self.shot == 0 {
+            self.paint_brush_cursor(ui, rect, now);
+            self.nav_widgets_paint(ui, rect, &view);
+            self.sculpt_quick_bar(&ctx, rect);
+        }
     }
 
     fn navigate_with_fingers(&mut self, view: &ViewInfo, now: f64) {
@@ -315,10 +331,12 @@ impl PolyforgeApp {
                         self.begin_stroke(StrokeSource::Finger(id), f.start, 1.0, view, now);
                         self.feed_stroke(f.pos, 1.0, view);
                     } else {
-                        self.camera.orbit(Vec2::new(f.pos.x - f.prev.x, f.pos.y - f.prev.y));
+                        self.camera
+                            .orbit(Vec2::new(f.pos.x - f.prev.x, f.pos.y - f.prev.y));
                     }
                 } else if self.stroke.is_none() && !self.brush.finger_sculpt {
-                    self.camera.orbit(Vec2::new(f.pos.x - f.prev.x, f.pos.y - f.prev.y));
+                    self.camera
+                        .orbit(Vec2::new(f.pos.x - f.prev.x, f.pos.y - f.prev.y));
                 }
             }
             _ => {
@@ -366,7 +384,13 @@ impl PolyforgeApp {
         }
     }
 
-    fn mouse_input(&mut self, ctx: &egui::Context, response: &egui::Response, view: &ViewInfo, now: f64) {
+    fn mouse_input(
+        &mut self,
+        ctx: &egui::Context,
+        response: &egui::Response,
+        view: &ViewInfo,
+        now: f64,
+    ) {
         use super::Drag;
         let pointer = response.interact_pointer_pos().or(response.hover_pos());
         let shift = ctx.input(|i| i.modifiers.shift);
@@ -401,7 +425,10 @@ impl PolyforgeApp {
         }
         if response.drag_stopped() {
             self.drag = None;
-            if matches!(self.stroke.as_ref().map(|s| s.source), Some(StrokeSource::Mouse)) {
+            if matches!(
+                self.stroke.as_ref().map(|s| s.source),
+                Some(StrokeSource::Mouse)
+            ) {
                 self.end_stroke();
             }
         }
@@ -436,10 +463,19 @@ impl PolyforgeApp {
         let Some((o, d, _)) = self.local_ray(view, to_vec2(p)) else {
             return false;
         };
-        self.sculpt.as_ref().is_some_and(|s| s.raycast(o, d).is_some())
+        self.sculpt
+            .as_ref()
+            .is_some_and(|s| s.raycast(o, d).is_some())
     }
 
-    fn begin_stroke(&mut self, source: StrokeSource, pos: Pos2, pressure: f32, view: &ViewInfo, now: f64) {
+    fn begin_stroke(
+        &mut self,
+        source: StrokeSource,
+        pos: Pos2,
+        pressure: f32,
+        view: &ViewInfo,
+        now: f64,
+    ) {
         let mods = self.ctx_modifiers;
         let mut brush = self.brush.brush;
         let mut invert = self.brush.invert;
@@ -448,7 +484,8 @@ impl PolyforgeApp {
         if self.quick_active(QuickButton::Smooth) || (source == StrokeSource::Mouse && mods.shift) {
             brush = Brush::Smooth;
         }
-        if self.quick_active(QuickButton::Invert) || (source == StrokeSource::Mouse && mods.command) {
+        if self.quick_active(QuickButton::Invert) || (source == StrokeSource::Mouse && mods.command)
+        {
             invert = !invert;
         }
         // A button held through a stroke is a hold, not a tap: don't toggle it on release.
@@ -470,9 +507,12 @@ impl PolyforgeApp {
             undo_pushed: false,
             started: now,
             grab: None,
+            snake: None,
         });
         if brush == Brush::Grab {
             self.grab_begin(p, view);
+        } else if brush == Brush::SnakeHook {
+            self.snake_begin(p, pressure, view);
         } else {
             self.dab_at(p, pressure, view);
         }
@@ -482,7 +522,9 @@ impl PolyforgeApp {
         let radius = self.brush.radius;
         let stabilizer = self.brush.stabilizer.clamp(0.0, 1.0);
         let pr = self.brush.shape_pressure(pressure);
-        let Some(st) = self.stroke.as_mut() else { return };
+        let Some(st) = self.stroke.as_mut() else {
+            return;
+        };
         let p = to_vec2(pos);
         st.pos = p;
         st.pressure = pressure;
@@ -494,6 +536,10 @@ impl PolyforgeApp {
         }
         if st.brush == Brush::Grab {
             self.grab_update(view);
+            return;
+        }
+        if st.brush == Brush::SnakeHook {
+            self.snake_update(pressure, view);
             return;
         }
         let r_px = if self.brush.pressure_radius {
@@ -520,7 +566,9 @@ impl PolyforgeApp {
     }
 
     fn dab_at(&mut self, screen: Vec2, pressure: f32, view: &ViewInfo) {
-        let Some((lo, ld, m)) = self.local_ray(view, screen) else { return };
+        let Some((lo, ld, m)) = self.local_ray(view, screen) else {
+            return;
+        };
         let Some((brush, invert)) = self.stroke.as_ref().map(|s| (s.brush, s.invert)) else {
             return;
         };
@@ -536,9 +584,14 @@ impl PolyforgeApp {
         let hit_world = m.transform_point3(hit);
         let world_r = view.units_per_point(hit_world) * r_px;
         let local_r = m.inverse().transform_vector3(view.right).length() * world_r;
-        let strength = self.brush.strength[brush.index()]
-            * if self.brush.pressure_strength { pr } else { 1.0 };
-        if !self.stroke.as_ref().is_some_and(|s| s.undo_pushed) {
+        let strength = self.brush.strength(brush)
+            * if self.brush.pressure_strength {
+                pr
+            } else {
+                1.0
+            };
+        // Painting a mask does not change the shape, so it needs no undo step.
+        if brush != Brush::Mask && !self.stroke.as_ref().is_some_and(|s| s.undo_pushed) {
             self.push_undo();
             if let Some(s) = self.stroke.as_mut() {
                 s.undo_pushed = true;
@@ -558,7 +611,9 @@ impl PolyforgeApp {
     }
 
     fn grab_begin(&mut self, screen: Vec2, view: &ViewInfo) {
-        let Some((lo, ld, m)) = self.local_ray(view, screen) else { return };
+        let Some((lo, ld, m)) = self.local_ray(view, screen) else {
+            return;
+        };
         let Some((_, hit, _)) = self.sculpt.as_ref().and_then(|s| s.raycast(lo, ld)) else {
             return;
         };
@@ -567,7 +622,11 @@ impl PolyforgeApp {
         let local_r = m.inverse().transform_vector3(view.right).length() * world_r;
         self.push_undo();
         let settings = self.brush.clone();
-        let Some(g) = self.sculpt.as_mut().map(|s| s.grab_begin(hit, local_r, &settings)) else {
+        let Some(g) = self
+            .sculpt
+            .as_mut()
+            .map(|s| s.grab_begin(hit, local_r, &settings))
+        else {
             return;
         };
         if let Some(st) = self.stroke.as_mut() {
@@ -577,15 +636,83 @@ impl PolyforgeApp {
     }
 
     fn grab_update(&mut self, view: &ViewInfo) {
-        let strength = self.brush.strength[Brush::Grab.index()];
-        let Some(obj) = self.sculpt.as_ref().map(|s| s.object) else { return };
-        let Some(m) = self.scene.get(obj).map(|o| o.transform.matrix()) else { return };
-        let Some(st) = self.stroke.as_ref() else { return };
-        let Some((g, anchor, start)) = st.grab.as_ref() else { return };
+        let strength = self.brush.strength(Brush::Grab);
+        let Some(obj) = self.sculpt.as_ref().map(|s| s.object) else {
+            return;
+        };
+        let Some(m) = self.scene.get(obj).map(|o| o.transform.matrix()) else {
+            return;
+        };
+        let Some(st) = self.stroke.as_ref() else {
+            return;
+        };
+        let Some((g, anchor, start)) = st.grab.as_ref() else {
+            return;
+        };
         let world = view.screen_delta_to_world(*anchor, st.lazy - *start);
         let local = m.inverse().transform_vector3(world);
         if let Some(s) = self.sculpt.as_mut() {
             s.grab_update(g, local, strength);
+        }
+    }
+
+    fn snake_begin(&mut self, screen: Vec2, pressure: f32, view: &ViewInfo) {
+        let Some((lo, ld, m)) = self.local_ray(view, screen) else {
+            return;
+        };
+        let Some((_, hit, _)) = self.sculpt.as_ref().and_then(|s| s.raycast(lo, ld)) else {
+            return;
+        };
+        let pr = self.brush.shape_pressure(pressure);
+        let r_px = if self.brush.pressure_radius {
+            self.brush.radius * pr.max(0.1)
+        } else {
+            self.brush.radius
+        };
+        let hit_world = m.transform_point3(hit);
+        let world_r = view.units_per_point(hit_world) * r_px;
+        let local_r = m.inverse().transform_vector3(view.right).length() * world_r;
+        self.push_undo();
+        if let Some(st) = self.stroke.as_mut() {
+            st.undo_pushed = true;
+            st.snake = Some((hit, local_r, screen));
+        }
+    }
+
+    fn snake_update(&mut self, pressure: f32, view: &ViewInfo) {
+        let pr = self.brush.shape_pressure(pressure);
+        let strength = self.brush.strength(Brush::SnakeHook)
+            * if self.brush.pressure_strength {
+                pr.max(0.25)
+            } else {
+                1.0
+            };
+        let settings = self.brush.clone();
+        let Some(obj) = self.sculpt.as_ref().map(|s| s.object) else {
+            return;
+        };
+        let Some(m) = self.scene.get(obj).map(|o| o.transform.matrix()) else {
+            return;
+        };
+        let Some(st) = self.stroke.as_ref() else {
+            return;
+        };
+        let Some((center, radius, last)) = st.snake else {
+            return;
+        };
+        let to = st.lazy;
+        if to.distance(last) < 0.5 {
+            return;
+        }
+        let world = view.screen_delta_to_world(m.transform_point3(center), to - last);
+        let local = m.inverse().transform_vector3(world);
+        let Some(s) = self.sculpt.as_mut() else {
+            return;
+        };
+        s.snake_hook(center, radius, local, strength, &settings);
+        if let Some(st) = self.stroke.as_mut() {
+            // The tip follows the pencil exactly, even at lower strength.
+            st.snake = Some((center + local, radius, to));
         }
     }
 
@@ -688,7 +815,7 @@ impl PolyforgeApp {
                                         .vertical()
                                         .show_value(false),
                                 );
-                                ui.small(format!("{:.2}", self.brush.strength[self.brush.brush.index()]));
+                                ui.small(format!("{:.2}", self.brush.strength(self.brush.brush)));
                             });
                         });
                         ui.add_space(4.0);
@@ -737,14 +864,19 @@ impl PolyforgeApp {
         for b in Brush::ALL {
             let label = format!("{} {}", b.icon(), b.name());
             let r = ui
-                .add(egui::Button::selectable(self.brush.brush == b, label).min_size(EVec2::new(w, 38.0)))
+                .add(
+                    egui::Button::selectable(self.brush.brush == b, label)
+                        .min_size(EVec2::new(w, 38.0)),
+                )
                 .on_hover_text(b.tip());
             if r.clicked() {
                 self.brush.brush = b;
             }
         }
         ui.separator();
-        let btn = |ui: &mut egui::Ui, text: &str| ui.add(egui::Button::new(text).min_size(EVec2::new(w, 34.0)));
+        let btn = |ui: &mut egui::Ui, text: &str| {
+            ui.add(egui::Button::new(text).min_size(EVec2::new(w, 34.0)))
+        };
         if btn(ui, "Subdivide")
             .on_hover_text("Four times the faces, smoothed, for finer detail.")
             .clicked()
@@ -759,12 +891,28 @@ impl PolyforgeApp {
     pub(super) fn sculpt_menu(&mut self, ui: &mut egui::Ui) {
         for b in Brush::ALL {
             if ui
-                .add(egui::Button::selectable(self.brush.brush == b, format!("{} {}", b.icon(), b.name())))
+                .add(egui::Button::selectable(
+                    self.brush.brush == b,
+                    format!("{} {}", b.icon(), b.name()),
+                ))
                 .clicked()
             {
                 self.brush.brush = b;
                 ui.close();
             }
+        }
+        ui.separator();
+        if ui.button("Clear mask").clicked() {
+            if let Some(s) = self.sculpt.as_mut() {
+                s.clear_mask();
+            }
+            ui.close();
+        }
+        if ui.button("Invert mask").clicked() {
+            if let Some(s) = self.sculpt.as_mut() {
+                s.invert_mask();
+            }
+            ui.close();
         }
         ui.separator();
         if ui.button("Subdivide (smooth)").clicked() {
@@ -801,21 +949,31 @@ impl PolyforgeApp {
         );
         ui.add(egui::Slider::new(self.brush.strength_mut(), 0.0..=1.0).text("Strength"));
         if b.can_invert() {
-            ui.checkbox(&mut self.brush.invert, "Invert (dig in instead of build up)");
+            ui.checkbox(
+                &mut self.brush.invert,
+                "Invert (dig in instead of build up)",
+            );
         }
         ui.separator();
         ui.label("Apple Pencil pressure");
-        ui.checkbox(&mut self.brush.pressure_strength, "Pressure controls strength");
+        ui.checkbox(
+            &mut self.brush.pressure_strength,
+            "Pressure controls strength",
+        );
         ui.checkbox(&mut self.brush.pressure_radius, "Pressure controls size");
         ui.add(
             egui::Slider::new(&mut self.brush.pressure_curve, 0.3..=3.0)
                 .logarithmic(true)
                 .text("Firmness"),
         )
-        .on_hover_text("Above 1: you need to press harder for full effect. Below 1: a light touch is enough.");
+        .on_hover_text(
+            "Above 1: you need to press harder for full effect. Below 1: a light touch is enough.",
+        );
         ui.separator();
         ui.add(egui::Slider::new(&mut self.brush.stabilizer, 0.0..=1.0).text("Stabilizer"))
-            .on_hover_text("Smooths out shaky lines: the brush trails behind the pencil on a string.");
+            .on_hover_text(
+                "Smooths out shaky lines: the brush trails behind the pencil on a string.",
+            );
         ui.add(egui::Slider::new(&mut self.brush.auto_smooth, 0.0..=1.0).text("Auto smooth"))
             .on_hover_text("Smooths a little with every stroke.");
         ui.horizontal(|ui| {
@@ -827,7 +985,25 @@ impl PolyforgeApp {
         ui.checkbox(&mut self.brush.front_only, "Front faces only")
             .on_hover_text("Don't affect the back side of thin parts.");
         ui.checkbox(&mut self.brush.finger_sculpt, "Sculpt with a finger too")
-            .on_hover_text("Without an Apple Pencil: one finger sculpts on the model and orbits off it.");
+            .on_hover_text(
+                "Without an Apple Pencil: one finger sculpts on the model and orbits off it.",
+            );
+        ui.horizontal(|ui| {
+            let has_mask = self.sculpt.as_ref().is_some_and(|s| s.has_mask());
+            if ui
+                .add_enabled(has_mask, egui::Button::new("Clear mask"))
+                .clicked()
+            {
+                if let Some(s) = self.sculpt.as_mut() {
+                    s.clear_mask();
+                }
+            }
+            if ui.button("Invert mask").clicked() {
+                if let Some(s) = self.sculpt.as_mut() {
+                    s.invert_mask();
+                }
+            }
+        });
         ui.separator();
         if let Some(s) = &self.sculpt {
             ui.weak(format!(
@@ -870,6 +1046,8 @@ impl PolyforgeApp {
             Key::T => Some(Brush::Flatten),
             Key::P => Some(Brush::Pinch),
             Key::G => Some(Brush::Grab),
+            Key::K => Some(Brush::SnakeHook),
+            Key::M => Some(Brush::Mask),
             _ => None,
         };
         if let Some(b) = brush {

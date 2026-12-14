@@ -67,7 +67,12 @@ mod imp {
             .unwrap_or((0.0, 0.0))
     }
 
-    fn sample(e: &web_sys::PointerEvent, phase: PenPhase, origin: (f32, f32), zoom: f32) -> PenSample {
+    fn sample(
+        e: &web_sys::PointerEvent,
+        phase: PenPhase,
+        origin: (f32, f32),
+        zoom: f32,
+    ) -> PenSample {
         let pressure = e.pressure();
         PenSample {
             phase,
@@ -117,7 +122,11 @@ mod imp {
                     s.queue.push(x);
                 }
                 "pointermove" => {
-                    let phase = if s.down { PenPhase::Move } else { PenPhase::Hover };
+                    let phase = if s.down {
+                        PenPhase::Move
+                    } else {
+                        PenPhase::Hover
+                    };
                     for c in coalesced(&e) {
                         let x = sample(&c, phase, origin, zoom);
                         s.queue.push(x);
@@ -169,7 +178,9 @@ mod imp {
 
     pub fn install(ctx: &egui::Context) {
         STATE.with(|s| s.borrow_mut().ctx = Some(ctx.clone()));
-        let Some(window) = web_sys::window() else { return };
+        let Some(window) = web_sys::window() else {
+            return;
+        };
         let opts = web_sys::AddEventListenerOptions::new();
         opts.set_capture(true);
         opts.set_passive(true);

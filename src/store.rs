@@ -76,7 +76,10 @@ mod imp {
             else {
                 return;
             };
-            if let Ok(db) = req.result().and_then(|r| r.dyn_into::<web_sys::IdbDatabase>()) {
+            if let Ok(db) = req
+                .result()
+                .and_then(|r| r.dyn_into::<web_sys::IdbDatabase>())
+            {
                 if !db.object_store_names().contains(STORE) {
                     let _ = db.create_object_store(STORE);
                 }
