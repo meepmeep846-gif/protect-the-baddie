@@ -19,6 +19,30 @@ use crate::pen::{self, PenPhase};
 use crate::scene::Modifiers;
 use crate::sculpt::{Brush, Dab, SculptSession};
 
+use super::glass::Icon;
+
+pub(super) fn brush_icon(b: Brush) -> Icon {
+    match b {
+        Brush::Draw => Icon::Draw,
+        Brush::Clay => Icon::Clay,
+        Brush::Inflate => Icon::Inflate,
+        Brush::Smooth => Icon::Smooth,
+        Brush::Flatten => Icon::Flatten,
+        Brush::Pinch => Icon::Pinch,
+        Brush::Crease => Icon::Crease,
+        Brush::Grab => Icon::Grab,
+        Brush::SnakeHook => Icon::Snake,
+        Brush::Mask => Icon::Mask,
+    }
+}
+
+pub(super) fn brush_caption(b: Brush) -> &'static str {
+    match b {
+        Brush::SnakeHook => "Snake",
+        other => other.name(),
+    }
+}
+
 /// Meshes up to this many faces can be subdivided once more.
 const MAX_SUBDIVIDE_FACES: usize = 100_000;
 
@@ -52,7 +76,7 @@ impl PolyforgeApp {
         self.stroke = None;
         let faces = self.scene.get(id).map_or(0, |o| o.mesh.faces.len());
         self.status = if faces < 3000 {
-            "Sculpt Mode: this mesh has little detail. Tap \"Subdivide\" (left) a few times, or add a Sculpt Ball.".into()
+            "Sculpt Mode: this mesh has little detail. Tap \"Divide\" (left) a few times, or add a Sculpt Ball.".into()
         } else {
             "Sculpt Mode: sculpt with the Apple Pencil; one finger orbits, two fingers pan and zoom, two-finger tap = undo.".into()
         };
@@ -791,12 +815,21 @@ impl PolyforgeApp {
         let mut clicked: Vec<QuickButton> = Vec::new();
         egui::Area::new(egui::Id::unique("sculpt_quick_bar"))
             .order(egui::Order::Foreground)
-            .fixed_pos(rect.left_top() + EVec2::new(10.0, 12.0))
+            .fixed_pos(Pos2::new(
+                if self.toolbar_rect.is_positive() {
+                    self.toolbar_rect.right() + 10.0
+                } else {
+                    rect.left() + 10.0
+                },
+                rect.top() + 12.0,
+            ))
             .show(ctx, |ui| {
-                egui::Frame::popup(ui.style())
-                    .inner_margin(egui::Margin::same(8))
+                let bg = ui.painter().add(egui::Shape::Noop);
+                let inner = egui::Frame::NONE
+                    .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
                         ui.spacing_mut().slider_width = (rect.height() * 0.28).clamp(90.0, 220.0);
+                        ui.spacing_mut().item_spacing = EVec2::splat(6.0);
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.small("Size");
@@ -819,24 +852,22 @@ impl PolyforgeApp {
                             });
                         });
                         ui.add_space(4.0);
-                        for (b, label, tip) in [
+                        for (b, icon, label, tip) in [
                             (
                                 QuickButton::Smooth,
-                                "≈ Smooth",
+                                Icon::Smooth,
+                                "Smooth",
                                 "Hold with a finger while sculpting to smooth, or tap to switch on and off. (Shift)",
                             ),
                             (
                                 QuickButton::Invert,
-                                "± Invert",
+                                Icon::Invert,
+                                "Invert",
                                 "Hold with a finger to sculpt inwards instead of outwards, or tap to switch. (Ctrl)",
                             ),
                         ] {
                             let on = self.quick_active(b);
-                            let r = ui
-                                .add(
-                                    egui::Button::selectable(on, label)
-                                        .min_size(EVec2::new(96.0, 44.0)),
-                                )
+                            let r = super::glass::button(ui, icon, label, on, EVec2::new(96.0, 54.0))
                                 .on_hover_text(tip);
                             if r.clicked() {
                                 clicked.push(b);
@@ -844,6 +875,8 @@ impl PolyforgeApp {
                             rects.push((b, r.rect));
                         }
                     });
+                ui.painter()
+                    .set(bg, super::glass::panel_shape(inner.response.rect, 20.0));
             });
         self.quick_rects = rects;
         for b in clicked {
@@ -858,35 +891,6 @@ impl PolyforgeApp {
 
     // ------------------------------------------------------------------
     // Panels and menus
-
-    pub(super) fn sculpt_toolbar(&mut self, ui: &mut egui::Ui) {
-        let w = ui.available_width();
-        for b in Brush::ALL {
-            let label = format!("{} {}", b.icon(), b.name());
-            let r = ui
-                .add(
-                    egui::Button::selectable(self.brush.brush == b, label)
-                        .min_size(EVec2::new(w, 38.0)),
-                )
-                .on_hover_text(b.tip());
-            if r.clicked() {
-                self.brush.brush = b;
-            }
-        }
-        ui.separator();
-        let btn = |ui: &mut egui::Ui, text: &str| {
-            ui.add(egui::Button::new(text).min_size(EVec2::new(w, 34.0)))
-        };
-        if btn(ui, "Subdivide")
-            .on_hover_text("Four times the faces, smoothed, for finer detail.")
-            .clicked()
-        {
-            self.sculpt_subdivide(true);
-        }
-        if btn(ui, "Object Mode").clicked() {
-            self.set_mode(Mode::Object);
-        }
-    }
 
     pub(super) fn sculpt_menu(&mut self, ui: &mut egui::Ui) {
         for b in Brush::ALL {
@@ -927,14 +931,19 @@ impl PolyforgeApp {
 
     /// Mirror toggles and the like for the header row.
     pub(super) fn sculpt_header(&mut self, ui: &mut egui::Ui) {
-        ui.label("Mirror");
-        for (k, name) in ["X", "Y", "Z"].iter().enumerate() {
-            ui.toggle_value(&mut self.brush.symmetry[k], *name)
-                .on_hover_text("Mirror strokes across the object's own axis");
+        for (k, name) in ["Mirror X", "Y", "Z"].iter().enumerate() {
+            let icon = (k == 0).then_some(Icon::Mirror);
+            if super::glass::chip(ui, icon, name, self.brush.symmetry[k])
+                .on_hover_text("Mirror strokes across the object's own axis")
+                .clicked()
+            {
+                self.brush.symmetry[k] = !self.brush.symmetry[k];
+            }
         }
-        ui.separator();
-        if self.brush.brush.can_invert() {
-            ui.toggle_value(&mut self.brush.invert, "± Invert");
+        if self.brush.brush.can_invert()
+            && super::glass::chip(ui, None, "± Invert", self.brush.invert).clicked()
+        {
+            self.brush.invert = !self.brush.invert;
         }
     }
 

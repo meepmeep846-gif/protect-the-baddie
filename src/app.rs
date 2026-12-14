@@ -1,7 +1,6 @@
 //! The Polyforge application: UI, tools, input handling and scene editing.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2 as EVec2};
@@ -15,7 +14,10 @@ use crate::render::{FrameDesc, MeshGpuData, ObjectDraw, Overlay, Renderer};
 use crate::scene::{Object, Scene, Transform};
 use crate::sculpt::{Brush, BrushSettings, GrabState, SculptSession};
 
+mod glass;
 mod sculpt_ui;
+
+use glass::Icon;
 
 const APP_KEY: &str = "polyforge-state";
 const AXIS_COLORS: [Color32; 3] = [
@@ -50,6 +52,8 @@ pub enum Tool {
     Move,
     Rotate,
     Scale,
+    /// Tap two points to see the distance between them.
+    Measure,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -63,6 +67,15 @@ pub enum Primitive {
     Torus,
     Capsule,
     SculptBall,
+    // Architecture
+    Wall,
+    WindowWall,
+    DoorWall,
+    ArchWall,
+    Floor,
+    Stairs,
+    Column,
+    Roof,
 }
 
 impl Primitive {
@@ -77,6 +90,19 @@ impl Primitive {
         Primitive::Capsule,
         Primitive::SculptBall,
     ];
+    const BUILD: [Primitive; 8] = [
+        Primitive::Wall,
+        Primitive::WindowWall,
+        Primitive::DoorWall,
+        Primitive::ArchWall,
+        Primitive::Floor,
+        Primitive::Stairs,
+        Primitive::Column,
+        Primitive::Roof,
+    ];
+    fn is_architecture(self) -> bool {
+        Self::BUILD.contains(&self)
+    }
     fn name(self) -> &'static str {
         match self {
             Primitive::Cube => "Cube",
@@ -88,12 +114,21 @@ impl Primitive {
             Primitive::Torus => "Torus",
             Primitive::Capsule => "Capsule",
             Primitive::SculptBall => "Sculpt Ball",
+            Primitive::Wall => "Wall",
+            Primitive::WindowWall => "Wall + Window",
+            Primitive::DoorWall => "Wall + Door",
+            Primitive::ArchWall => "Wall + Arch",
+            Primitive::Floor => "Floor",
+            Primitive::Stairs => "Stairs",
+            Primitive::Column => "Column",
+            Primitive::Roof => "Roof",
         }
     }
     fn object_name(self) -> &'static str {
         match self {
             Primitive::UvSphere => "Sphere",
             Primitive::IcoSphere => "Icosphere",
+            Primitive::WindowWall | Primitive::DoorWall | Primitive::ArchWall => "Wall",
             other => other.name(),
         }
     }
@@ -108,6 +143,11 @@ pub struct PrimitiveParams {
     pub minor: f32,
     pub depth: f32,
     pub location: Vec3,
+    /// Openings in walls: width and height.
+    #[serde(default)]
+    pub open_w: f32,
+    #[serde(default)]
+    pub open_h: f32,
 }
 
 impl PrimitiveParams {
@@ -121,7 +161,7 @@ impl PrimitiveParams {
             Primitive::SculptBall => (6, 0),
             _ => (32, 16),
         };
-        Self {
+        let mut p = Self {
             kind,
             size: 2.0,
             segments,
@@ -129,7 +169,29 @@ impl PrimitiveParams {
             minor: 0.25,
             depth: 2.0,
             location,
+            open_w: 1.0,
+            open_h: 1.2,
+        };
+        // Architecture comes in real-world meters: length, height, thickness.
+        match kind {
+            Primitive::Wall | Primitive::WindowWall | Primitive::DoorWall => {
+                (p.size, p.depth, p.minor) = (4.0, 2.5, 0.2);
+                (p.open_w, p.open_h) = match kind {
+                    Primitive::DoorWall => (1.0, 2.1),
+                    _ => (1.2, 1.2),
+                };
+            }
+            Primitive::ArchWall => {
+                (p.size, p.depth, p.minor, p.segments) = (4.0, 3.0, 0.3, 16);
+                (p.open_w, p.open_h) = (1.6, 1.4);
+            }
+            Primitive::Floor => (p.size, p.depth, p.minor) = (6.0, 4.0, 0.2),
+            Primitive::Stairs => (p.size, p.depth, p.minor, p.segments) = (3.0, 2.5, 1.2, 12),
+            Primitive::Column => (p.size, p.depth, p.segments) = (0.5, 3.0, 24),
+            Primitive::Roof => (p.size, p.depth, p.minor) = (6.0, 5.0, 1.8),
+            _ => {}
         }
+        p
     }
 
     fn build(&self) -> Mesh {
@@ -144,6 +206,25 @@ impl PrimitiveParams {
             Primitive::Torus => Mesh::torus(r, self.minor, self.segments, self.rings),
             Primitive::Capsule => Mesh::capsule(r, self.depth, self.segments, self.rings),
             Primitive::SculptBall => Mesh::quad_sphere(r, self.segments),
+            Primitive::Wall => Mesh::wall(self.size, self.depth, self.minor),
+            Primitive::WindowWall => {
+                Mesh::wall_window(self.size, self.depth, self.minor, self.open_w, self.open_h)
+            }
+            Primitive::DoorWall => {
+                Mesh::wall_door(self.size, self.depth, self.minor, self.open_w, self.open_h)
+            }
+            Primitive::ArchWall => Mesh::arch(
+                self.size,
+                self.depth,
+                self.minor,
+                self.open_w,
+                self.open_h,
+                self.segments,
+            ),
+            Primitive::Floor => Mesh::slab(self.size, self.depth, self.minor),
+            Primitive::Stairs => Mesh::stairs(self.segments, self.size, self.depth, self.minor),
+            Primitive::Column => Mesh::column(self.size, self.depth, self.segments),
+            Primitive::Roof => Mesh::gable_roof(self.size, self.depth, self.minor),
         }
     }
 }
@@ -157,6 +238,7 @@ enum OpKind {
     Subdivide { cuts: u32 },
     Smooth { factor: f32, iterations: u32 },
     MergeByDistance { distance: f32 },
+    Solidify { thickness: f32 },
     Array { count: u32, offset: Vec3 },
     Spin { steps: u32, angle: f32 },
 }
@@ -170,6 +252,7 @@ impl OpKind {
             OpKind::Subdivide { .. } => "Subdivide",
             OpKind::Smooth { .. } => "Smooth Vertices",
             OpKind::MergeByDistance { .. } => "Merge by Distance",
+            OpKind::Solidify { .. } => "Solidify",
             OpKind::Array { .. } => "Array Duplicate",
             OpKind::Spin { .. } => "Spin",
         }
@@ -429,6 +512,14 @@ pub struct PolyforgeApp {
     /// The viewport's last rectangle (points), to crop screenshots.
     viewport_rect: Rect,
     shot_image: Arc<Mutex<Option<Arc<egui::ColorImage>>>>,
+    /// Measure tool: the points tapped so far (two make a measurement).
+    measure: Vec<Vec3>,
+    /// Camera spin left over after a quick orbit swipe (radians per second, yaw and pitch).
+    orbit_velocity: Vec2,
+    /// When (time, frame number) the view last turned under the finger.
+    orbit_moved_at: (f64, u64),
+    /// Where the floating toolbar was drawn last frame (to keep other overlays clear of it).
+    toolbar_rect: Rect,
 }
 
 /// Memory the undo history may use before old steps are dropped.
@@ -443,19 +534,37 @@ fn scene_bytes(scene: &Scene) -> usize {
         .sum()
 }
 
+/// A fingerprint of everything that shapes an object's drawn mesh. Runs every frame for every
+/// object, so it uses a fast multiply-rotate mix instead of the (much slower) default hasher.
 fn hash_object(o: &Object) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    for p in &o.mesh.positions {
-        p.x.to_bits().hash(&mut h);
-        p.y.to_bits().hash(&mut h);
-        p.z.to_bits().hash(&mut h);
+    #[inline(always)]
+    fn mix(h: u64, v: u64) -> u64 {
+        (h.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95)
     }
-    o.mesh.faces.hash(&mut h);
-    o.smooth.hash(&mut h);
-    o.modifiers.mirror_x.hash(&mut h);
-    o.modifiers.mirror_merge.to_bits().hash(&mut h);
-    o.modifiers.subdivision.hash(&mut h);
-    h.finish()
+    let mut h = 0x9e37_79b9_7f4a_7c15_u64;
+    for p in &o.mesh.positions {
+        h = mix(h, p.x.to_bits() as u64 | (p.y.to_bits() as u64) << 32);
+        h = mix(h, p.z.to_bits() as u64);
+    }
+    h = mix(h, o.mesh.positions.len() as u64);
+    for f in &o.mesh.faces {
+        h = mix(h, f.len() as u64);
+        for pair in f.chunks(2) {
+            h = mix(
+                h,
+                pair[0] as u64 | (*pair.get(1).unwrap_or(&u32::MAX) as u64) << 32,
+            );
+        }
+    }
+    h = mix(h, o.mesh.faces.len() as u64);
+    h = mix(h, o.smooth as u64);
+    h = mix(h, o.modifiers.mirror_x as u64);
+    h = mix(h, o.modifiers.mirror_merge.to_bits() as u64);
+    h = mix(h, o.modifiers.subdivision as u64);
+    // Final avalanche.
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^ (h >> 33)
 }
 
 fn to_vec2(p: Pos2) -> Vec2 {
@@ -474,6 +583,49 @@ fn dist_to_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     let ab = b - a;
     let t = ((p - a).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
     (a + ab * t).distance(p)
+}
+
+fn primitive_icon(p: Primitive) -> Icon {
+    match p {
+        Primitive::Cube => Icon::Cube,
+        Primitive::Plane => Icon::Plane,
+        Primitive::UvSphere => Icon::Sphere,
+        Primitive::IcoSphere => Icon::Ico,
+        Primitive::Cylinder => Icon::Cylinder,
+        Primitive::Cone => Icon::Cone,
+        Primitive::Torus => Icon::Torus,
+        Primitive::Capsule => Icon::Capsule,
+        Primitive::SculptBall => Icon::Ball,
+        Primitive::Wall => Icon::Wall,
+        Primitive::WindowWall => Icon::Window,
+        Primitive::DoorWall => Icon::Door,
+        Primitive::ArchWall => Icon::Arch,
+        Primitive::Floor => Icon::Floor,
+        Primitive::Stairs => Icon::Stairs,
+        Primitive::Column => Icon::Column,
+        Primitive::Roof => Icon::Roof,
+    }
+}
+
+fn primitive_caption(p: Primitive) -> &'static str {
+    match p {
+        Primitive::UvSphere => "Sphere",
+        Primitive::IcoSphere => "Ico",
+        Primitive::SculptBall => "Ball",
+        Primitive::WindowWall => "Window",
+        Primitive::DoorWall => "Door",
+        Primitive::ArchWall => "Arch",
+        other => other.name(),
+    }
+}
+
+/// A length in meters, the way an architect reads it.
+fn fmt_len(m: f32) -> String {
+    if m.abs() < 1.0 {
+        format!("{:.1} cm", m * 100.0)
+    } else {
+        format!("{m:.3} m")
+    }
 }
 
 fn snap(v: f32, step: f32) -> f32 {
@@ -536,6 +688,10 @@ impl PolyforgeApp {
             shot: 0,
             viewport_rect: Rect::NOTHING,
             shot_image: Default::default(),
+            measure: Vec::new(),
+            orbit_velocity: Vec2::ZERO,
+            orbit_moved_at: (0.0, 0),
+            toolbar_rect: Rect::NOTHING,
         };
         if let Some(storage) = cc.storage {
             if let Some(saved) = eframe::get_value::<SavedState>(storage, APP_KEY) {
@@ -756,6 +912,18 @@ impl PolyforgeApp {
                     }
                 }
             }
+            OpKind::Solidify { thickness } => {
+                let sel = self.scene.selected.clone();
+                for o in self
+                    .scene
+                    .objects
+                    .iter_mut()
+                    .filter(|o| sel.contains(&o.id))
+                {
+                    o.mesh = o.mesh.solidify(*thickness);
+                }
+                self.edit_sel.clear();
+            }
             OpKind::Spin { steps, angle } => {
                 // Revolve selected edges (or all if none) around the object's local Z axis.
                 let sel = self.edit_sel.clone();
@@ -842,12 +1010,55 @@ impl PolyforgeApp {
 
     fn add_primitive(&mut self, kind: Primitive) {
         let loc = Vec3::new(self.camera.target.x, self.camera.target.y, 0.0);
-        let loc = Vec3::new(
+        let mut loc = Vec3::new(
             snap(loc.x, 0.5),
             snap(loc.y, 0.5),
-            if kind == Primitive::Plane { 0.0 } else { 1.0 },
+            if kind == Primitive::Plane || kind.is_architecture() {
+                0.0
+            } else {
+                1.0
+            },
         );
-        self.run_op(OpKind::Add(PrimitiveParams::new(kind, loc)));
+        // Don't drop the new shape inside something already there: move it along X until its
+        // footprint is free, and glide the view along.
+        let params = PrimitiveParams::new(kind, loc);
+        let mut moved = false;
+        if let Some((lo, hi)) = params.build().bounds() {
+            let ids: Vec<u64> = self
+                .scene
+                .objects
+                .iter()
+                .filter(|o| o.visible)
+                .map(|o| o.id)
+                .collect();
+            let boxes: Vec<(Vec3, Vec3)> = ids
+                .into_iter()
+                .filter_map(|id| self.world_bounds(id))
+                .collect();
+            for _ in 0..64 {
+                let (a, b) = (lo + loc, hi + loc);
+                let hit = boxes.iter().find(|(c, d)| {
+                    a.x < d.x - 0.01 && b.x > c.x + 0.01 && a.y < d.y - 0.01 && b.y > c.y + 0.01
+                });
+                match hit {
+                    Some((_, d)) => {
+                        loc.x = (d.x - lo.x + 0.5).max(loc.x + 0.5);
+                        loc.x = (loc.x * 2.0).ceil() * 0.5;
+                        moved = true;
+                    }
+                    None => break,
+                }
+            }
+            if moved {
+                let center = loc + (lo + hi) * 0.5;
+                let distance = self.camera.distance;
+                self.animate_camera(center, distance);
+            }
+        }
+        self.run_op(OpKind::Add(PrimitiveParams {
+            location: loc,
+            ..params
+        }));
     }
 
     fn toggle_edit_mode(&mut self) {
@@ -1132,6 +1343,27 @@ impl PolyforgeApp {
         }
     }
 
+    /// Lets the view glide on after a quick orbit swipe and come gently to rest.
+    fn step_orbit_glide(&mut self, ctx: &egui::Context) {
+        if self.orbit_velocity == Vec2::ZERO {
+            return;
+        }
+        if self.drag.is_some() || self.mode == Mode::Sculpt || self.camera_anim.is_some() {
+            if self.drag.is_none() {
+                self.orbit_velocity = Vec2::ZERO;
+            }
+            return;
+        }
+        let dt = ctx.input(|i| i.stable_dt).clamp(1.0 / 240.0, 0.05);
+        self.camera.orbit(self.orbit_velocity * dt);
+        self.orbit_velocity *= (-dt * 5.5).exp();
+        if self.orbit_velocity.length() < 8.0 {
+            self.orbit_velocity = Vec2::ZERO;
+        } else {
+            ctx.request_repaint();
+        }
+    }
+
     fn animate_camera(&mut self, target: Vec3, distance: f32) {
         self.camera_anim = Some(CameraAnim {
             from_target: self.camera.target,
@@ -1329,6 +1561,61 @@ impl PolyforgeApp {
         best.map(|(_, id)| id)
     }
 
+    /// The world point under the screen position: the nearest surface, else the ground (z = 0).
+    /// With snapping on, a vertex nearby on screen wins.
+    fn pick_point(&mut self, view: &ViewInfo, screen: Vec2) -> Option<Vec3> {
+        let (origin, dir) = view.ray(screen);
+        let mut best: Option<(f32, Vec3, u64)> = None;
+        let ids: Vec<(u64, Mat4)> = self
+            .scene
+            .objects
+            .iter()
+            .filter(|o| o.visible)
+            .map(|o| (o.id, o.transform.matrix()))
+            .collect();
+        for (id, m) in ids {
+            let inv = m.inverse();
+            let lo = inv.transform_point3(origin);
+            let ld = inv.transform_vector3(dir);
+            let Some(c) = self.cached(id) else { continue };
+            if let Some((t, _)) = c.evaluated.raycast(lo, ld) {
+                let world = m.transform_point3(lo + ld * t);
+                let d = world.distance(origin);
+                if best.is_none_or(|(bd, _, _)| d < bd) {
+                    best = Some((d, world, id));
+                }
+            }
+        }
+        // Snap to a corner of the hit object when one is close on screen.
+        if let Some((_, hit, id)) = best {
+            if let Some(o) = self.scene.get(id) {
+                let m = o.transform.matrix();
+                let near = o
+                    .mesh
+                    .positions
+                    .iter()
+                    .map(|&p| m.transform_point3(p))
+                    .filter_map(|w| view.project(w).map(|s| (s.distance(screen), w)))
+                    .filter(|(d, _)| *d < 18.0)
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
+                return Some(near.map_or(hit, |(_, w)| w));
+            }
+            return Some(hit);
+        }
+        if dir.z.abs() > 1e-6 {
+            let t = -origin.z / dir.z;
+            if t > 0.0 {
+                let mut p = origin + dir * t;
+                if self.settings.snap {
+                    p.x = snap(p.x, self.settings.move_step);
+                    p.y = snap(p.y, self.settings.move_step);
+                }
+                return Some(p);
+            }
+        }
+        None
+    }
+
     /// Whether a world point on the edited mesh is visible from the camera (not hidden behind it).
     fn visible_in_edit(&self, view: &ViewInfo, world: Vec3) -> bool {
         if self.settings.xray || self.settings.wireframe {
@@ -1415,6 +1702,31 @@ impl PolyforgeApp {
 
     fn handle_tap(&mut self, view: &ViewInfo, screen: Vec2, shift: bool) {
         let extend = shift || self.settings.extend;
+        if self.tool == Tool::Measure && self.mode != Mode::Sculpt {
+            if self.measure.len() >= 2 {
+                self.measure.clear();
+            }
+            match self.pick_point(view, screen) {
+                Some(p) => {
+                    self.measure.push(p);
+                    self.status = match self.measure.as_slice() {
+                        [a, b] => {
+                            let d = *b - *a;
+                            format!(
+                                "Distance {}  (X {}, Y {}, Z {})",
+                                fmt_len(d.length()),
+                                fmt_len(d.x.abs()),
+                                fmt_len(d.y.abs()),
+                                fmt_len(d.z.abs())
+                            )
+                        }
+                        _ => "Measure: tap the second point.".into(),
+                    };
+                }
+                None => self.measure.clear(),
+            }
+            return;
+        }
         match self.mode {
             Mode::Sculpt => {}
             Mode::Object => {
@@ -1838,6 +2150,7 @@ impl PolyforgeApp {
                 Key::G => self.tool = Tool::Move,
                 Key::R => self.tool = Tool::Rotate,
                 Key::S => self.tool = Tool::Scale,
+                Key::M if mods.shift || self.mode == Mode::Object => self.tool = Tool::Measure,
                 Key::A if mods.alt => self.select_all(0),
                 Key::A => self.select_all(1),
                 Key::I if mods.command => self.select_all(2),
@@ -1969,6 +2282,15 @@ impl PolyforgeApp {
                         ui.close();
                     }
                 }
+                ui.separator();
+                ui.menu_button("Architecture", |ui| {
+                    for p in Primitive::BUILD {
+                        if ui.button(p.name()).clicked() {
+                            self.add_primitive(p);
+                            ui.close();
+                        }
+                    }
+                });
             });
             if self.mode == Mode::Object {
                 ui.menu_button("Object", |ui| self.object_menu(ui));
@@ -2026,47 +2348,83 @@ impl PolyforgeApp {
                 }
             });
         });
+        ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
-            let mut mode = self.mode;
-            ui.selectable_value(&mut mode, Mode::Object, "Object Mode");
-            ui.selectable_value(&mut mode, Mode::Edit, "Edit Mode");
-            ui.selectable_value(&mut mode, Mode::Sculpt, "Sculpt Mode");
-            if mode != self.mode {
-                self.set_mode(mode);
+            ui.spacing_mut().item_spacing = EVec2::new(6.0, 6.0);
+            let modes = [Mode::Object, Mode::Edit, Mode::Sculpt];
+            let current = modes.iter().position(|&m| m == self.mode).unwrap_or(0);
+            if let Some(k) = glass::segmented(
+                ui,
+                egui::Id::unique("mode_switch"),
+                &[
+                    (Icon::ObjectMode, "Object"),
+                    (Icon::EditMode, "Edit"),
+                    (Icon::SculptMode, "Sculpt"),
+                ],
+                current,
+            ) {
+                if modes[k] != self.mode {
+                    self.set_mode(modes[k]);
+                }
             }
-            if self.mode == Mode::Sculpt {
-                ui.separator();
-                self.sculpt_header(ui);
-            }
-            if self.mode == Mode::Edit {
-                ui.separator();
-                ui.selectable_value(&mut self.select_mode, SelectMode::Vertex, "Vertex");
-                ui.selectable_value(&mut self.select_mode, SelectMode::Edge, "Edge");
-                ui.selectable_value(&mut self.select_mode, SelectMode::Face, "Face");
-            }
-            ui.separator();
-            if ui
-                .add_enabled(!self.undo.is_empty(), egui::Button::new("⟲ Undo"))
+            ui.add_space(4.0);
+            if glass::chip_enabled(ui, Some(Icon::Undo), "", false, !self.undo.is_empty())
+                .on_hover_text("Undo (Ctrl+Z, two-finger tap)")
                 .clicked()
             {
                 self.do_undo();
             }
-            if ui
-                .add_enabled(!self.redo.is_empty(), egui::Button::new("⟳ Redo"))
+            if glass::chip_enabled(ui, Some(Icon::Redo), "", false, !self.redo.is_empty())
+                .on_hover_text("Redo (Ctrl+Shift+Z, three-finger tap)")
                 .clicked()
             {
                 self.do_redo();
             }
-            if self.mode != Mode::Sculpt {
-                ui.separator();
-                ui.toggle_value(&mut self.settings.extend, "＋ Multi-select")
-                    .on_hover_text("Taps add to / remove from the selection (like holding Shift)");
-                ui.toggle_value(&mut self.settings.snap, "Snap")
-                    .on_hover_text("Move, rotate and scale in steps");
+            ui.add_space(4.0);
+            if self.mode == Mode::Sculpt {
+                self.sculpt_header(ui);
+                ui.add_space(4.0);
             }
-            ui.toggle_value(&mut self.settings.xray, "X-ray");
-            ui.toggle_value(&mut self.settings.wireframe, "Wire");
+            if self.mode == Mode::Edit {
+                for (m, icon, name) in [
+                    (SelectMode::Vertex, Icon::Vertex, "Vertex"),
+                    (SelectMode::Edge, Icon::Edge, "Edge"),
+                    (SelectMode::Face, Icon::Face, "Face"),
+                ] {
+                    if glass::chip(ui, Some(icon), name, self.select_mode == m).clicked() {
+                        self.select_mode = m;
+                    }
+                }
+                ui.add_space(4.0);
+            }
+            if self.mode != Mode::Sculpt {
+                if glass::chip(ui, Some(Icon::Multi), "Multi", self.settings.extend)
+                    .on_hover_text("Taps add to / remove from the selection (like holding Shift)")
+                    .clicked()
+                {
+                    self.settings.extend = !self.settings.extend;
+                }
+                if glass::chip(ui, Some(Icon::Snap), "Snap", self.settings.snap)
+                    .on_hover_text("Move, rotate and scale in steps")
+                    .clicked()
+                {
+                    self.settings.snap = !self.settings.snap;
+                }
+            }
+            if glass::chip(ui, Some(Icon::XRay), "X-ray", self.settings.xray)
+                .on_hover_text("See through objects (H)")
+                .clicked()
+            {
+                self.settings.xray = !self.settings.xray;
+            }
+            if glass::chip(ui, Some(Icon::Wire), "Wire", self.settings.wireframe)
+                .on_hover_text("Wireframe shading")
+                .clicked()
+            {
+                self.settings.wireframe = !self.settings.wireframe;
+            }
         });
+        ui.add_space(2.0);
     }
 
     fn object_menu(&mut self, ui: &mut egui::Ui) {
@@ -2162,6 +2520,12 @@ impl PolyforgeApp {
                 for o in s.objects.iter_mut().filter(|o| sel.contains(&o.id)) {
                     let m = o.transform.matrix();
                     o.mesh.transform(m);
+                    // A mirroring scale turns the faces inside out: turn them back.
+                    if m.determinant() < 0.0 {
+                        for f in &mut o.mesh.faces {
+                            f.reverse();
+                        }
+                    }
                     o.transform = Transform::default();
                 }
             });
@@ -2212,6 +2576,8 @@ impl PolyforgeApp {
             ui.close();
         }
         ui.separator();
+        ui.add_enabled_ui(has_sel, |ui| self.arrange_menu(ui));
+        ui.separator();
         if ui
             .add_enabled(has_sel, egui::Button::new("Delete"))
             .clicked()
@@ -2219,6 +2585,161 @@ impl PolyforgeApp {
             self.delete();
             ui.close();
         }
+    }
+
+    /// Placing tools, handy for building: drop to the floor, snap, align, mirror, solidify.
+    fn arrange_menu(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .button("Drop to floor")
+            .on_hover_text("Moves the selection down (or up) so it stands on the ground.")
+            .clicked()
+        {
+            self.drop_to_floor();
+            ui.close();
+        }
+        if ui
+            .button("Snap to grid")
+            .on_hover_text("Rounds the location to the move snapping step.")
+            .clicked()
+        {
+            let sel = self.scene.selected.clone();
+            let step = self.settings.move_step;
+            self.object_edit("Snapped to grid", |s| {
+                for o in s.objects.iter_mut().filter(|o| sel.contains(&o.id)) {
+                    let l = &mut o.transform.location;
+                    *l = Vec3::new(snap(l.x, step), snap(l.y, step), snap(l.z, step));
+                }
+            });
+            ui.close();
+        }
+        ui.menu_button("Align to active", |ui| {
+            for (k, axis) in AXIS_NAMES.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(*axis);
+                    for (side, name) in [(-1, "Min"), (0, "Center"), (1, "Max")] {
+                        if ui.button(name).clicked() {
+                            self.align_selected(k, side);
+                            ui.close();
+                        }
+                    }
+                });
+            }
+        });
+        ui.menu_button("Distribute", |ui| {
+            for (k, axis) in AXIS_NAMES.iter().enumerate() {
+                if ui.button(format!("Evenly along {axis}")).clicked() {
+                    self.distribute_selected(k);
+                    ui.close();
+                }
+            }
+        });
+        ui.menu_button("Mirror", |ui| {
+            for (k, axis) in AXIS_NAMES.iter().enumerate() {
+                if ui.button(format!("Mirror {axis}")).clicked() {
+                    let sel = self.scene.selected.clone();
+                    self.object_edit("Mirrored", |s| {
+                        for o in s.objects.iter_mut().filter(|o| sel.contains(&o.id)) {
+                            for p in &mut o.mesh.positions {
+                                p[k] = -p[k];
+                            }
+                            for f in &mut o.mesh.faces {
+                                f.reverse();
+                            }
+                        }
+                    });
+                    ui.close();
+                }
+            }
+        });
+        if ui
+            .button("Solidify…")
+            .on_hover_text("Gives surfaces (like a plane) real thickness.")
+            .clicked()
+        {
+            self.run_op(OpKind::Solidify { thickness: 0.2 });
+            ui.close();
+        }
+    }
+
+    fn world_bounds(&mut self, id: u64) -> Option<(Vec3, Vec3)> {
+        let m = self.scene.get(id)?.transform.matrix();
+        let c = self.cached(id)?;
+        let mut lo = Vec3::splat(f32::INFINITY);
+        let mut hi = Vec3::splat(f32::NEG_INFINITY);
+        for &p in &c.evaluated.positions {
+            let w = m.transform_point3(p);
+            lo = lo.min(w);
+            hi = hi.max(w);
+        }
+        lo.is_finite().then_some((lo, hi))
+    }
+
+    fn drop_to_floor(&mut self) {
+        let ids: Vec<u64> = self.scene.selected.iter().copied().collect();
+        let moves: Vec<(u64, f32)> = ids
+            .into_iter()
+            .filter_map(|id| self.world_bounds(id).map(|(lo, _)| (id, -lo.z)))
+            .collect();
+        self.object_edit("Dropped to floor", |s| {
+            for (id, dz) in moves {
+                if let Some(o) = s.get_mut(id) {
+                    o.transform.location.z += dz;
+                }
+            }
+        });
+    }
+
+    /// Lines the selection up with the active object along one axis: side -1 = min, 0 = center,
+    /// 1 = max.
+    fn align_selected(&mut self, axis: usize, side: i32) {
+        let Some(active) = self.scene.active else {
+            return;
+        };
+        let pick = |(lo, hi): (Vec3, Vec3)| match side {
+            -1 => lo[axis],
+            1 => hi[axis],
+            _ => (lo[axis] + hi[axis]) * 0.5,
+        };
+        let Some(target) = self.world_bounds(active).map(pick) else {
+            return;
+        };
+        let ids: Vec<u64> = self.scene.selected.iter().copied().collect();
+        let moves: Vec<(u64, f32)> = ids
+            .into_iter()
+            .filter(|&id| id != active)
+            .filter_map(|id| self.world_bounds(id).map(|b| (id, target - pick(b))))
+            .collect();
+        self.object_edit("Aligned", |s| {
+            for (id, d) in moves {
+                if let Some(o) = s.get_mut(id) {
+                    o.transform.location[axis] += d;
+                }
+            }
+        });
+    }
+
+    /// Spaces the selected objects evenly between the two outermost ones.
+    fn distribute_selected(&mut self, axis: usize) {
+        let mut items: Vec<(u64, f32)> = self
+            .scene
+            .selected
+            .iter()
+            .filter_map(|&id| self.scene.get(id).map(|o| (id, o.transform.location[axis])))
+            .collect();
+        if items.len() < 3 {
+            self.status = "Select at least three objects to distribute.".into();
+            return;
+        }
+        items.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let (first, last) = (items[0].1, items[items.len() - 1].1);
+        let n = (items.len() - 1) as f32;
+        self.object_edit("Distributed", |s| {
+            for (k, (id, _)) in items.iter().enumerate() {
+                if let Some(o) = s.get_mut(*id) {
+                    o.transform.location[axis] = first + (last - first) * k as f32 / n;
+                }
+            }
+        });
     }
 
     fn mesh_menu(&mut self, ui: &mut egui::Ui) {
@@ -2308,114 +2829,436 @@ impl PolyforgeApp {
         }
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        if self.mode == Mode::Sculpt {
-            self.sculpt_toolbar(ui);
+    /// The glass toolbar floating over the left side of the viewport.
+    fn floating_toolbar(&mut self, ctx: &egui::Context, viewport: Rect) {
+        if !self.settings.show_tools || self.shot != 0 || !viewport.is_positive() {
+            self.toolbar_rect = Rect::NOTHING;
             return;
         }
-        let tools = [
-            (
-                Tool::Select,
-                "☝ Select",
-                "Tap to select. Drag empty space to orbit. (W)",
-            ),
-            (Tool::Box, "⬚ Box", "Drag a rectangle to select. (B)"),
-            (
-                Tool::Move,
-                "✥ Move",
-                "Drag the arrows to move along an axis, the center to move freely. (G)",
-            ),
-            (
-                Tool::Rotate,
-                "⟳ Rotate",
-                "Drag an axis handle to rotate around it, the center to rotate on screen. (R)",
-            ),
-            (
-                Tool::Scale,
-                "⤢ Scale",
-                "Drag a handle to scale along an axis, the center to scale evenly. (S)",
-            ),
-        ];
-        let w = ui.available_width();
-        for (tool, label, tip) in tools {
-            let b =
-                egui::Button::selectable(self.tool == tool, label).min_size(EVec2::new(w, 38.0));
-            if ui.add(b).on_hover_text(tip).clicked() {
-                self.tool = tool;
+        let max_h = (viewport.height() - 20.0).max(100.0);
+        let area = egui::Area::new(egui::Id::unique("glass_toolbar"))
+            .order(egui::Order::Middle)
+            .default_size(EVec2::new(150.0, max_h))
+            .fixed_pos(viewport.left_top() + EVec2::new(10.0, 10.0))
+            .show(ctx, |ui| {
+                let bg = ui.painter().add(egui::Shape::Noop);
+                let inner = egui::Frame::NONE
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = EVec2::splat(6.0);
+                        egui::ScrollArea::vertical()
+                            .max_height(max_h - 16.0)
+                            .scroll_bar_visibility(
+                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                            )
+                            .show(ui, |ui| self.toolbar(ui));
+                    });
+                ui.painter()
+                    .set(bg, glass::panel_shape(inner.response.rect, 22.0));
+            });
+        self.toolbar_rect = area.response.rect;
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Act {
+            Tool(Tool),
+            AddMenu,
+            BuildMenu,
+            ArrangeMenu,
+            Solidify,
+            Duplicate,
+            Delete,
+            Focus,
+            DropFloor,
+            Mode(Mode),
+            Extrude,
+            Inset,
+            Subdivide,
+            Merge,
+            Fill,
+            SelectAll,
+            Linked,
+            Brush(Brush),
+            SculptDivide,
+        }
+        struct Item {
+            icon: Icon,
+            caption: &'static str,
+            tip: &'static str,
+            selected: bool,
+            enabled: bool,
+            act: Act,
+        }
+        let item = |icon, caption, tip, act| Item {
+            icon,
+            caption,
+            tip,
+            selected: false,
+            enabled: true,
+            act,
+        };
+        let has_sel = !self.scene.selected.is_empty();
+        let mut sections: Vec<Vec<Item>> = Vec::new();
+        if self.mode == Mode::Sculpt {
+            sections.push(
+                Brush::ALL
+                    .iter()
+                    .map(|&b| Item {
+                        selected: self.brush.brush == b,
+                        ..item(
+                            sculpt_ui::brush_icon(b),
+                            sculpt_ui::brush_caption(b),
+                            b.tip(),
+                            Act::Brush(b),
+                        )
+                    })
+                    .collect(),
+            );
+            sections.push(vec![
+                item(
+                    Icon::Subdivide,
+                    "Divide",
+                    "Four times the faces, smoothed, for finer detail.",
+                    Act::SculptDivide,
+                ),
+                item(
+                    Icon::ObjectMode,
+                    "Object",
+                    "Back to Object Mode",
+                    Act::Mode(Mode::Object),
+                ),
+            ]);
+        } else {
+            let tools = [
+                (
+                    Tool::Select,
+                    Icon::Select,
+                    "Select",
+                    "Tap to select. Drag empty space to orbit. (W)",
+                ),
+                (
+                    Tool::Box,
+                    Icon::BoxSelect,
+                    "Box",
+                    "Drag a rectangle to select. (B)",
+                ),
+                (
+                    Tool::Move,
+                    Icon::Move,
+                    "Move",
+                    "Drag the arrows to move along an axis, the center to move freely. (G)",
+                ),
+                (
+                    Tool::Rotate,
+                    Icon::Rotate,
+                    "Rotate",
+                    "Drag an axis handle to rotate around it, the center to rotate on screen. (R)",
+                ),
+                (
+                    Tool::Scale,
+                    Icon::Scale,
+                    "Scale",
+                    "Drag a handle to scale along an axis, the center to scale evenly. (S)",
+                ),
+                (
+                    Tool::Measure,
+                    Icon::Measure,
+                    "Measure",
+                    "Tap two points to measure the distance between them. Corners snap. (M)",
+                ),
+            ];
+            sections.push(
+                tools
+                    .into_iter()
+                    .map(|(t, icon, caption, tip)| Item {
+                        selected: self.tool == t,
+                        ..item(icon, caption, tip, Act::Tool(t))
+                    })
+                    .collect(),
+            );
+            if self.mode == Mode::Object {
+                sections.push(vec![
+                    item(Icon::Add, "Add", "Add a shape", Act::AddMenu),
+                    item(
+                        Icon::Build,
+                        "Build",
+                        "Walls, doors, windows, stairs, roofs…",
+                        Act::BuildMenu,
+                    ),
+                    Item {
+                        enabled: has_sel,
+                        ..item(
+                            Icon::Duplicate,
+                            "Copy",
+                            "Duplicate the selection (Shift+D)",
+                            Act::Duplicate,
+                        )
+                    },
+                    Item {
+                        enabled: has_sel,
+                        ..item(
+                            Icon::Delete,
+                            "Delete",
+                            "Delete the selection (X)",
+                            Act::Delete,
+                        )
+                    },
+                    Item {
+                        enabled: has_sel,
+                        ..item(
+                            Icon::DropFloor,
+                            "Floor",
+                            "Set the selection down on the ground",
+                            Act::DropFloor,
+                        )
+                    },
+                    item(Icon::Frame, "Focus", "Frame the selection (F)", Act::Focus),
+                    Item {
+                        enabled: has_sel,
+                        ..item(
+                            Icon::Align,
+                            "Arrange",
+                            "Align, distribute, mirror, snap to grid",
+                            Act::ArrangeMenu,
+                        )
+                    },
+                    Item {
+                        enabled: has_sel,
+                        ..item(
+                            Icon::Solidify,
+                            "Thicken",
+                            "Solidify: give surfaces real thickness",
+                            Act::Solidify,
+                        )
+                    },
+                ]);
+                sections.push(vec![
+                    Item {
+                        enabled: self.scene.active.is_some(),
+                        ..item(
+                            Icon::EditMode,
+                            "Edit",
+                            "Edit Mode: vertices, edges, faces (Tab)",
+                            Act::Mode(Mode::Edit),
+                        )
+                    },
+                    Item {
+                        enabled: self.scene.active.is_some(),
+                        ..item(
+                            Icon::SculptMode,
+                            "Sculpt",
+                            "Sculpt Mode",
+                            Act::Mode(Mode::Sculpt),
+                        )
+                    },
+                ]);
+            } else {
+                let any = !self.edit_sel.is_empty();
+                let en = |i: Item| Item { enabled: any, ..i };
+                sections.push(vec![
+                    en(item(
+                        Icon::Extrude,
+                        "Extrude",
+                        "Pull the selection out (E)",
+                        Act::Extrude,
+                    )),
+                    en(item(
+                        Icon::Inset,
+                        "Inset",
+                        "Inset the selected faces (I)",
+                        Act::Inset,
+                    )),
+                    en(item(
+                        Icon::Subdivide,
+                        "Divide",
+                        "Cut the selection into smaller faces",
+                        Act::Subdivide,
+                    )),
+                    en(item(
+                        Icon::Merge,
+                        "Merge",
+                        "Merge the selected vertices at their center",
+                        Act::Merge,
+                    )),
+                    en(item(
+                        Icon::Fill,
+                        "Fill",
+                        "Make a face from the selected vertices (F)",
+                        Act::Fill,
+                    )),
+                    en(item(
+                        Icon::Delete,
+                        "Delete",
+                        "Delete the selection (X)",
+                        Act::Delete,
+                    )),
+                ]);
+                sections.push(vec![
+                    Item {
+                        selected: any,
+                        ..item(
+                            Icon::SelectAll,
+                            "All",
+                            "Select all / none (A)",
+                            Act::SelectAll,
+                        )
+                    },
+                    item(
+                        Icon::Linked,
+                        "Linked",
+                        "Select connected parts (L)",
+                        Act::Linked,
+                    ),
+                    item(Icon::Frame, "Focus", "Frame the selection (F)", Act::Focus),
+                    item(
+                        Icon::ObjectMode,
+                        "Object",
+                        "Back to Object Mode (Tab)",
+                        Act::Mode(Mode::Object),
+                    ),
+                ]);
             }
         }
-        ui.separator();
-        let btn = |ui: &mut egui::Ui, text: &str| {
-            ui.add(egui::Button::new(text).min_size(EVec2::new(w, 34.0)))
-        };
-        match self.mode {
-            Mode::Object => {
-                ui.menu_button(egui::RichText::new("＋ Add"), |ui| {
-                    for p in Primitive::ALL {
-                        if ui.button(p.name()).clicked() {
-                            self.add_primitive(p);
-                            ui.close();
+
+        let size = EVec2::new(54.0, 54.0);
+        let mut acts = Vec::new();
+        let mut menus = Vec::new();
+        for (k, section) in sections.iter().enumerate() {
+            if k > 0 {
+                glass::divider(ui, size.x * 2.0 + 6.0);
+            }
+            for row in section.chunks(2) {
+                ui.horizontal(|ui| {
+                    for it in row {
+                        let r = glass::button_enabled(
+                            ui,
+                            it.icon,
+                            it.caption,
+                            it.selected,
+                            it.enabled,
+                            size,
+                        )
+                        .on_hover_text(it.tip);
+                        match it.act {
+                            Act::AddMenu | Act::BuildMenu | Act::ArrangeMenu => {
+                                menus.push((it.act, r))
+                            }
+                            act if r.clicked() => acts.push(act),
+                            _ => {}
                         }
                     }
                 });
-                if btn(ui, "Duplicate").clicked() {
-                    self.duplicate();
-                }
-                if btn(ui, "Delete").clicked() {
-                    self.delete();
-                }
-                if btn(ui, "Edit Mode").clicked() {
-                    self.set_mode(Mode::Edit);
-                }
-                if btn(ui, "Sculpt Mode").clicked() {
-                    self.set_mode(Mode::Sculpt);
-                }
             }
-            Mode::Edit => {
-                if btn(ui, "Extrude").clicked() {
-                    self.run_op(OpKind::Extrude { distance: 0.5 });
+        }
+
+        // Shape pickers that pop out to the right of the Add and Build buttons.
+        let mut add = None;
+        // Pop out beside the whole toolbar, not over its second column.
+        let toolbar_right = if self.toolbar_rect.is_positive() {
+            self.toolbar_rect.right()
+        } else {
+            ui.max_rect().right() + 8.0
+        };
+        for (act, r) in menus {
+            let anchor = Rect::from_min_max(
+                Pos2::new(toolbar_right, r.rect.top()),
+                Pos2::new(toolbar_right, r.rect.bottom()),
+            );
+            if act == Act::ArrangeMenu {
+                egui::Popup::menu(&r)
+                    .anchor(anchor)
+                    .align(egui::RectAlign::RIGHT_START)
+                    .gap(10.0)
+                    .show(|ui| self.arrange_menu(ui));
+                continue;
+            }
+            let list: &[Primitive] = if act == Act::AddMenu {
+                &Primitive::ALL
+            } else {
+                &Primitive::BUILD
+            };
+            egui::Popup::menu(&r)
+                .anchor(anchor)
+                .align(egui::RectAlign::RIGHT_START)
+                .gap(10.0)
+                .frame(egui::Frame::NONE)
+                .show(|ui| {
+                    let bg = ui.painter().add(egui::Shape::Noop);
+                    let inner =
+                        egui::Frame::NONE
+                            .inner_margin(egui::Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing = EVec2::splat(6.0);
+                                for row in list.chunks(3) {
+                                    ui.horizontal(|ui| {
+                                        for &p in row {
+                                            let r = glass::button(
+                                                ui,
+                                                primitive_icon(p),
+                                                primitive_caption(p),
+                                                false,
+                                                EVec2::new(64.0, 60.0),
+                                            )
+                                            .on_hover_text(p.name());
+                                            if r.clicked() {
+                                                add = Some(p);
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                    ui.painter()
+                        .set(bg, glass::panel_shape(inner.response.rect, 20.0));
+                    if add.is_some() {
+                        ui.close();
+                    }
+                });
+        }
+        if let Some(p) = add {
+            self.add_primitive(p);
+        }
+
+        for act in acts {
+            match act {
+                Act::Tool(t) => {
+                    self.tool = t;
+                    if t != Tool::Measure {
+                        self.measure.clear();
+                    }
                 }
-                if btn(ui, "Inset").clicked() {
-                    self.run_op(OpKind::Inset {
-                        thickness: 0.25,
-                        depth: 0.0,
-                    });
-                }
-                if btn(ui, "Subdivide").clicked() {
-                    self.run_op(OpKind::Subdivide { cuts: 1 });
-                }
-                if btn(ui, "Merge").clicked() {
-                    self.mesh_edit("Merged at center", |m, sel, _| {
-                        if let Some(v) = m.merge_at_center(sel) {
-                            *sel = [v].into_iter().collect();
-                        }
-                    });
-                }
-                if btn(ui, "Fill").clicked() {
-                    self.mesh_edit("Filled", |m, sel, view| {
-                        m.fill(sel, view);
-                    });
-                }
-                if btn(ui, "Delete").clicked() {
-                    self.delete();
-                }
-                ui.separator();
-                if btn(ui, "Select all").clicked() {
+                Act::AddMenu | Act::BuildMenu | Act::ArrangeMenu => {}
+                Act::Solidify => self.run_op(OpKind::Solidify { thickness: 0.2 }),
+                Act::Duplicate => self.duplicate(),
+                Act::Delete => self.delete(),
+                Act::Focus => self.frame_selected(),
+                Act::DropFloor => self.drop_to_floor(),
+                Act::Mode(m) => self.set_mode(m),
+                Act::Extrude => self.run_op(OpKind::Extrude { distance: 0.5 }),
+                Act::Inset => self.run_op(OpKind::Inset {
+                    thickness: 0.25,
+                    depth: 0.0,
+                }),
+                Act::Subdivide => self.run_op(OpKind::Subdivide { cuts: 1 }),
+                Act::Merge => self.mesh_edit("Merged at center", |m, sel, _| {
+                    if let Some(v) = m.merge_at_center(sel) {
+                        *sel = [v].into_iter().collect();
+                    }
+                }),
+                Act::Fill => self.mesh_edit("Filled", |m, sel, view| {
+                    m.fill(sel, view);
+                }),
+                Act::SelectAll => {
                     if self.edit_sel.is_empty() {
                         self.select_all(1);
                     } else {
                         self.select_all(0);
                     }
                 }
-                if btn(ui, "Linked").clicked() {
-                    self.select_linked();
-                }
-                if btn(ui, "Object Mode").clicked() {
-                    self.toggle_edit_mode();
-                }
+                Act::Linked => self.select_linked(),
+                Act::Brush(b) => self.brush.brush = b,
+                Act::SculptDivide => self.sculpt_subdivide(true),
             }
-            Mode::Sculpt => {}
         }
     }
 
@@ -2640,8 +3483,27 @@ impl PolyforgeApp {
             });
         }
         if let Some((a, b)) = o.mesh.bounds() {
-            let d = (b - a) * t.scale.abs();
-            ui.weak(format!("Dimensions  {:.3} × {:.3} × {:.3}", d.x, d.y, d.z));
+            let size = b - a;
+            let mut d = size * t.scale.abs();
+            ui.label("Dimensions (m)");
+            ui.horizontal(|ui| {
+                for k in 0..3 {
+                    let r = ui.add_enabled(
+                        size[k] > 1e-6,
+                        egui::DragValue::new(&mut d[k])
+                            .speed(0.01)
+                            .max_decimals(3)
+                            .range(0.001..=f32::MAX)
+                            .prefix(format!("{} ", AXIS_NAMES[k])),
+                    );
+                    started |= r.drag_started() || r.gained_focus();
+                    if r.changed() && size[k] > 1e-6 {
+                        let sign = if t.scale[k] < 0.0 { -1.0 } else { 1.0 };
+                        t.scale[k] = sign * d[k] / size[k];
+                        changed = true;
+                    }
+                }
+            });
         }
         if started {
             self.push_undo();
@@ -2748,10 +3610,21 @@ impl PolyforgeApp {
         let mut kind = last.kind.clone();
         let mut changed = false;
         let mut close = false;
-        egui::Window::new(format!("Adjust: {}", kind.label()))
+        let title = match &kind {
+            OpKind::Add(p) => format!("Adjust: {}", p.kind.name()),
+            other => format!("Adjust: {}", other.label()),
+        };
+        egui::Window::new(title)
             .anchor(
                 Align2::LEFT_BOTTOM,
-                EVec2::new(viewport.left() + 8.0, -40.0),
+                EVec2::new(
+                    if self.toolbar_rect.is_positive() {
+                        self.toolbar_rect.right() + 10.0
+                    } else {
+                        viewport.left() + 8.0
+                    },
+                    -40.0,
+                ),
             )
             .collapsible(true)
             .resizable(false)
@@ -2769,6 +3642,88 @@ impl PolyforgeApp {
                     .changed()
                 };
                 match &mut kind {
+                    OpKind::Add(p) if p.kind.is_architecture() => {
+                        let m = |ui: &mut egui::Ui, v: &mut f32, max: f32, label: &str| {
+                            ui.add(
+                                egui::Slider::new(v, 0.01..=max)
+                                    .text(label)
+                                    .suffix(" m")
+                                    .clamping(egui::SliderClamping::Never),
+                            )
+                            .changed()
+                        };
+                        match p.kind {
+                            Primitive::Wall
+                            | Primitive::WindowWall
+                            | Primitive::DoorWall
+                            | Primitive::ArchWall => {
+                                changed |= m(ui, &mut p.size, 20.0, "Length");
+                                changed |= m(ui, &mut p.depth, 10.0, "Height");
+                                changed |= m(ui, &mut p.minor, 1.0, "Thickness");
+                                if p.kind != Primitive::Wall {
+                                    let (w, h) = if p.kind == Primitive::ArchWall {
+                                        ("Arch span", "Arch spring")
+                                    } else {
+                                        ("Opening width", "Opening height")
+                                    };
+                                    changed |= m(ui, &mut p.open_w, 10.0, w);
+                                    changed |= m(ui, &mut p.open_h, 10.0, h);
+                                }
+                                if p.kind == Primitive::ArchWall {
+                                    changed |= ui
+                                        .add(
+                                            egui::Slider::new(&mut p.segments, 2..=64)
+                                                .text("Curve"),
+                                        )
+                                        .changed();
+                                }
+                            }
+                            Primitive::Floor => {
+                                changed |= m(ui, &mut p.size, 50.0, "Length X");
+                                changed |= m(ui, &mut p.depth, 50.0, "Width Y");
+                                changed |= m(ui, &mut p.minor, 1.0, "Thickness");
+                            }
+                            Primitive::Stairs => {
+                                changed |= ui
+                                    .add(egui::Slider::new(&mut p.segments, 1..=60).text("Steps"))
+                                    .changed();
+                                changed |= m(ui, &mut p.size, 20.0, "Run");
+                                changed |= m(ui, &mut p.depth, 10.0, "Height");
+                                changed |= m(ui, &mut p.minor, 5.0, "Width");
+                                let n = p.segments.max(1) as f32;
+                                ui.small(format!(
+                                    "Step: {:.0} cm high, {:.0} cm deep",
+                                    p.depth / n * 100.0,
+                                    p.size / n * 100.0
+                                ));
+                            }
+                            Primitive::Column => {
+                                changed |= m(ui, &mut p.size, 3.0, "Diameter");
+                                changed |= m(ui, &mut p.depth, 20.0, "Height");
+                                changed |= ui
+                                    .add(egui::Slider::new(&mut p.segments, 3..=64).text("Sides"))
+                                    .changed();
+                            }
+                            Primitive::Roof => {
+                                changed |= m(ui, &mut p.size, 30.0, "Span");
+                                changed |= m(ui, &mut p.depth, 30.0, "Length");
+                                changed |= m(ui, &mut p.minor, 10.0, "Rise");
+                            }
+                            _ => {}
+                        }
+                        ui.label("Location");
+                        ui.horizontal(|ui| {
+                            for k in 0..3 {
+                                changed |= ui
+                                    .add(
+                                        egui::DragValue::new(&mut p.location[k])
+                                            .speed(0.05)
+                                            .prefix(format!("{} ", AXIS_NAMES[k])),
+                                    )
+                                    .changed();
+                            }
+                        });
+                    }
                     OpKind::Add(p) => {
                         changed |= slider(ui, &mut p.size, 0.01..=10.0, "Size");
                         match p.kind {
@@ -2813,6 +3768,7 @@ impl PolyforgeApp {
                                     )
                                     .changed();
                             }
+                            _ => {}
                         }
                         if matches!(
                             p.kind,
@@ -2856,6 +3812,9 @@ impl PolyforgeApp {
                     }
                     OpKind::MergeByDistance { distance } => {
                         changed |= slider(ui, distance, 0.0..=1.0, "Distance")
+                    }
+                    OpKind::Solidify { thickness } => {
+                        changed |= slider(ui, thickness, -1.0..=1.0, "Thickness")
                     }
                     OpKind::Array { count, offset } => {
                         changed |= ui
@@ -3035,7 +3994,15 @@ impl PolyforgeApp {
                 Vec2::new(d.x, d.y)
             };
             match &self.drag {
-                Some(Drag::Orbit) => self.camera.orbit(delta),
+                Some(Drag::Orbit) => {
+                    self.camera.orbit(delta);
+                    // Remember how fast the view turns, for the glide after letting go.
+                    let dt = ctx.input(|i| i.stable_dt).clamp(1.0 / 240.0, 0.1);
+                    if delta.length_squared() > 0.0 {
+                        self.orbit_velocity = self.orbit_velocity.lerp(delta / dt, 0.5);
+                        self.orbit_moved_at = (self.frame_time, ctx.cumulative_frame_nr());
+                    }
+                }
                 Some(Drag::Pan) => self.camera.pan(delta, rect.height()),
                 Some(Drag::Transform(_)) => {
                     if let Some(p) = pointer {
@@ -3047,6 +4014,15 @@ impl PolyforgeApp {
         }
 
         if response.drag_stopped() {
+            let glide = matches!(self.drag, Some(Drag::Orbit))
+                && (self.frame_time - self.orbit_moved_at.0 < 0.12
+                    || ctx.cumulative_frame_nr() <= self.orbit_moved_at.1 + 3)
+                && self.orbit_velocity.length() > 120.0;
+            if glide {
+                ctx.request_repaint();
+            } else {
+                self.orbit_velocity = Vec2::ZERO;
+            }
             if let Some(Drag::Box(start)) = self.drag {
                 if let Some(end) = pointer {
                     self.box_select(&view, Rect::from_two_pos(start, to_pos(end)), shift);
@@ -3066,6 +4042,9 @@ impl PolyforgeApp {
             }
         }
 
+        if tap.is_some() || multi.is_some() || ctx.input(|i| i.pointer.primary_pressed()) {
+            self.orbit_velocity = Vec2::ZERO;
+        }
         if let Some(press) = tap.filter(|_| !was_transform) {
             if self.hit_gizmo(&view, press.origin).is_none() {
                 // Undo the tiny orbit the wobble of a tap may have caused.
@@ -3311,6 +4290,37 @@ impl PolyforgeApp {
 
     fn paint_overlays_2d(&mut self, ui: &mut egui::Ui, rect: Rect, view: &ViewInfo) {
         let painter = ui.painter_at(rect);
+        if self.tool == Tool::Measure {
+            let col = Color32::from_rgb(90, 200, 250);
+            let pts: Vec<Option<Pos2>> = self
+                .measure
+                .iter()
+                .map(|&p| view.project(p).map(to_pos))
+                .collect();
+            if let [Some(a), Some(b)] = pts.as_slice() {
+                painter.line_segment([*a, *b], Stroke::new(4.0, Color32::from_black_alpha(120)));
+                painter.line_segment([*a, *b], Stroke::new(2.0, col));
+                let d = self.measure[1].distance(self.measure[0]);
+                let mid = a.lerp(*b, 0.5);
+                let galley = painter.layout_no_wrap(
+                    fmt_len(d),
+                    egui::FontId::proportional(15.0),
+                    Color32::WHITE,
+                );
+                let r = Rect::from_center_size(mid, galley.size() + EVec2::new(16.0, 8.0));
+                painter.rect_filled(r, 10.0, Color32::from_rgba_unmultiplied(20, 60, 90, 210));
+                painter.rect_stroke(
+                    r,
+                    10.0,
+                    Stroke::new(1.0, Color32::from_white_alpha(90)),
+                    egui::StrokeKind::Inside,
+                );
+                painter.galley(r.center() - galley.size() * 0.5, galley, Color32::WHITE);
+            }
+            for p in pts.into_iter().flatten() {
+                painter.circle(p, 6.0, col, Stroke::new(2.0, Color32::WHITE));
+            }
+        }
         // Box selection rectangle.
         if let (Some(Drag::Box(start)), Some(p)) = (&self.drag, ui.ctx().pointer_latest_pos()) {
             let r = Rect::from_two_pos(*start, p);
@@ -3408,17 +4418,18 @@ impl PolyforgeApp {
             ),
         };
         let persp = if self.camera.ortho { "Ortho" } else { "Persp" };
+        // Bottom right: the corner the floating toolbar and the navigation leave free.
         painter.text(
-            rect.left_top() + EVec2::new(12.0, 10.0),
-            Align2::LEFT_TOP,
+            rect.right_bottom() - EVec2::new(14.0, 12.0),
+            Align2::RIGHT_BOTTOM,
             format!("{persp} · {label}"),
             FontId::proportional(14.0),
             Color32::from_gray(210),
         );
         if let Some(o) = self.scene.active_object() {
             painter.text(
-                rect.left_top() + EVec2::new(12.0, 30.0),
-                Align2::LEFT_TOP,
+                rect.right_bottom() - EVec2::new(14.0, 32.0),
+                Align2::RIGHT_BOTTOM,
                 &o.name,
                 FontId::proportional(13.0),
                 Color32::from_gray(170),
@@ -3643,6 +4654,33 @@ fn setup_style(ctx: &egui::Context) {
         v.selection.bg_fill = Color32::from_rgb(70, 110, 175);
         v.widgets.inactive.weak_bg_fill = Color32::from_rgb(62, 62, 66);
         v.widgets.hovered.weak_bg_fill = Color32::from_rgb(78, 78, 84);
+        // Softer, rounder, iOS-like surfaces for windows, menus and widgets.
+        v.window_fill = Color32::from_rgba_unmultiplied(40, 41, 48, 242);
+        v.window_corner_radius = egui::CornerRadius::same(16);
+        v.menu_corner_radius = egui::CornerRadius::same(14);
+        v.window_stroke = Stroke::new(1.0, Color32::from_white_alpha(38));
+        v.window_shadow = egui::epaint::Shadow {
+            offset: [0, 10],
+            blur: 30,
+            spread: 0,
+            color: Color32::from_black_alpha(110),
+        };
+        v.popup_shadow = egui::epaint::Shadow {
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
+            color: Color32::from_black_alpha(90),
+        };
+        for w in [
+            &mut v.widgets.noninteractive,
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            w.corner_radius = egui::CornerRadius::same(8);
+        }
+        style.animation_time = 0.18;
     });
 }
 
@@ -3680,6 +4718,7 @@ impl eframe::App for PolyforgeApp {
         }
         self.frame_time = ctx.input(|i| i.time);
         self.step_camera_anim(&ctx);
+        self.step_orbit_glide(&ctx);
         self.handle_incoming_files(&ctx);
         self.take_stored_scene();
         self.handle_keys(&ctx);
@@ -3690,14 +4729,6 @@ impl eframe::App for PolyforgeApp {
             ui.add_space(2.0);
         });
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        if self.settings.show_tools {
-            egui::Panel::left("tools")
-                .resizable(false)
-                .exact_size(112.0)
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| self.toolbar(ui));
-                });
-        }
         if self.settings.show_props {
             egui::Panel::right("props")
                 .resizable(true)
@@ -3709,6 +4740,7 @@ impl eframe::App for PolyforgeApp {
             viewport_rect = ui.max_rect();
             self.viewport(ui);
         });
+        self.floating_toolbar(&ctx, viewport_rect);
         self.last_op_panel(&ctx, viewport_rect);
         self.help_windows(&ctx);
 
