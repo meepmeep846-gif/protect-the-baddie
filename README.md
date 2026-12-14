@@ -7,9 +7,15 @@ It runs in **Safari on iPad** (no App Store, no Mac, no fees) and also as a desk
 
 ## Features
 
+- **Glass interface**: a floating toolbar of translucent "liquid glass" buttons with animated
+  vector icons, a sliding mode switch, glass chips for X-ray / Wire / Snap, and glass shape pickers
 - **Object mode**: add primitives (cube, plane, UV sphere, ico sphere, cylinder, cone, torus, capsule),
   select, move / rotate / scale with an on-screen gizmo, duplicate, array, join, delete,
-  apply transform, origin to geometry
+  apply transform, origin to geometry. New shapes are placed beside what is already there.
+- **Architecture**: walls, walls with a window, door or arch, floor slabs, stairs, columns and
+  gable roofs in real meters (all adjustable afterwards), a Measure tool that snaps to corners,
+  editable dimensions, drop to floor, snap to grid, align, distribute, mirror and Solidify
+  (give a plane real thickness)
 - **Edit mode** with vertex / edge / face selection: extrude, inset, subdivide, smooth, spin,
   merge, fill, triangulate, flip / recalculate normals, delete, select linked, box select
 - **Sculpt mode** built for the Apple Pencil: Draw, Clay, Inflate, Smooth, Flatten, Pinch, Crease,
@@ -21,7 +27,8 @@ It runs in **Safari on iPad** (no App Store, no Mac, no fees) and also as a desk
 - **Viewport**: orbit / pan / zoom, axis navigation ball, perspective / orthographic, floor grid,
   X-ray and wireframe modes, selection outlines
 - Undo / redo, snapping, numeric transform fields
-- Selecting an object smoothly turns the camera to it (can be switched off in View)
+- Selecting an object smoothly turns the camera to it (can be switched off in View); a quick
+  orbit swipe lets the view glide on and come gently to rest
 - Hide objects, show only the selection, show all
 - Save a picture of the 3D view as PNG
 - **Files**: autosave in the browser, save/open project files (`.polyforge.json`), import / export OBJ
@@ -110,6 +117,7 @@ cargo test
 | `src/update.rs` | Automatic updates: downloads a new version in the background and switches while hidden |
 | `src/store.rs` | IndexedDB autosave for large scenes |
 | `src/app/sculpt_ui.rs` | Sculpt mode UI, strokes and gestures |
+| `src/app/glass.rs` | Liquid-glass buttons, chips, panels and the animated vector icons |
 | `src/render.rs` | WebGL2 / OpenGL renderer (shaded meshes, outlines, grid, overlays) |
 | `src/app.rs` | User interface, tools, gestures, gizmo, undo |
 | `src/io.rs` | File open/save on web and desktop |

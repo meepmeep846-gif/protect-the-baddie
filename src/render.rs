@@ -2,6 +2,7 @@
 
 use eframe::glow::{self, HasContext};
 use glam::{Mat3, Mat4, Vec3};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -173,6 +174,8 @@ pub struct Renderer {
     points: Dynamic,
     tris: Dynamic,
     cache: HashMap<u64, GpuMesh>,
+    /// Uniform locations, looked up once: asking WebGL for them every draw is slow.
+    ulocs: RefCell<HashMap<(glow::Program, &'static str), Option<glow::UniformLocation>>>,
 }
 
 const MESH_VS: &str = r#"
@@ -499,6 +502,7 @@ impl Renderer {
                 grid_prog,
                 quad_vbo,
                 grid_vao,
+                ulocs: RefCell::new(HashMap::new()),
                 lines: Dynamic {
                     vao: gl.create_vertex_array().unwrap(),
                     vbo: gl.create_buffer().unwrap(),
@@ -657,8 +661,19 @@ impl Renderer {
         }
     }
 
-    fn uloc(gl: &glow::Context, p: glow::Program, name: &str) -> Option<glow::UniformLocation> {
-        unsafe { gl.get_uniform_location(p, name) }
+    // On the web a location is a JS object (Clone); natively it is Copy.
+    #[allow(clippy::clone_on_copy)]
+    fn uloc(
+        &self,
+        gl: &glow::Context,
+        p: glow::Program,
+        name: &'static str,
+    ) -> Option<glow::UniformLocation> {
+        self.ulocs
+            .borrow_mut()
+            .entry((p, name))
+            .or_insert_with(|| unsafe { gl.get_uniform_location(p, name) })
+            .clone()
     }
 
     pub fn paint(
@@ -730,13 +745,13 @@ impl Renderer {
                     gl.use_program(Some(p));
                     gl.depth_mask(false);
                     gl.uniform_2_f32(
-                        Self::uloc(gl, p, "u_viewport").as_ref(),
+                        self.uloc(gl, p, "u_viewport").as_ref(),
                         viewport[0],
                         viewport[1],
                     );
-                    gl.uniform_1_f32(Self::uloc(gl, p, "u_px").as_ref(), 1.6 * ppp);
+                    gl.uniform_1_f32(self.uloc(gl, p, "u_px").as_ref(), 1.6 * ppp);
                     gl.uniform_1_f32(
-                        Self::uloc(gl, p, "u_push").as_ref(),
+                        self.uloc(gl, p, "u_push").as_ref(),
                         0.004 * frame.depth_unit,
                     );
                     for o in &frame.objects {
@@ -745,16 +760,16 @@ impl Renderer {
                         let mvp = vp * o.model;
                         let center = mvp.project_point3(Vec3::ZERO);
                         gl.uniform_matrix_4_f32_slice(
-                            Self::uloc(gl, p, "u_mvp").as_ref(),
+                            self.uloc(gl, p, "u_mvp").as_ref(),
                             false,
                             &mvp.to_cols_array(),
                         );
                         gl.uniform_2_f32(
-                            Self::uloc(gl, p, "u_center_ndc").as_ref(),
+                            self.uloc(gl, p, "u_center_ndc").as_ref(),
                             center.x,
                             center.y,
                         );
-                        gl.uniform_4_f32_slice(Self::uloc(gl, p, "u_color").as_ref(), &col);
+                        gl.uniform_4_f32_slice(self.uloc(gl, p, "u_color").as_ref(), &col);
                         Self::draw_tris(gl, m);
                     }
                     gl.depth_mask(true);
@@ -770,10 +785,10 @@ impl Renderer {
                 let step = 10f32.powf((frame.distance * 0.15).max(1e-3).log10().floor());
                 let extent = (frame.distance * 12.0).max(step * 40.0);
                 let center = (frame.target.truncate() / (step * 10.0)).round() * (step * 10.0);
-                gl.uniform_matrix_4_f32_slice(Self::uloc(gl, p, "u_mvp").as_ref(), false, &vpa);
-                gl.uniform_2_f32(Self::uloc(gl, p, "u_center").as_ref(), center.x, center.y);
-                gl.uniform_1_f32(Self::uloc(gl, p, "u_extent").as_ref(), extent);
-                gl.uniform_1_f32(Self::uloc(gl, p, "u_step").as_ref(), step.max(1e-3));
+                gl.uniform_matrix_4_f32_slice(self.uloc(gl, p, "u_mvp").as_ref(), false, &vpa);
+                gl.uniform_2_f32(self.uloc(gl, p, "u_center").as_ref(), center.x, center.y);
+                gl.uniform_1_f32(self.uloc(gl, p, "u_extent").as_ref(), extent);
+                gl.uniform_1_f32(self.uloc(gl, p, "u_step").as_ref(), step.max(1e-3));
                 gl.bind_vertex_array(Some(self.grid_vao));
                 gl.draw_arrays(glow::TRIANGLES, 0, 6);
                 gl.depth_mask(true);
@@ -783,7 +798,7 @@ impl Renderer {
             let lp = self.line_prog;
             gl.use_program(Some(lp));
             gl.uniform_2_f32(
-                Self::uloc(gl, lp, "u_viewport").as_ref(),
+                self.uloc(gl, lp, "u_viewport").as_ref(),
                 viewport[0],
                 viewport[1],
             );
@@ -795,16 +810,16 @@ impl Renderer {
                 }
                 let mvp = vp * o.model;
                 gl.uniform_matrix_4_f32_slice(
-                    Self::uloc(gl, lp, "u_mvp").as_ref(),
+                    self.uloc(gl, lp, "u_mvp").as_ref(),
                     false,
                     &mvp.to_cols_array(),
                 );
-                gl.uniform_1_f32(Self::uloc(gl, lp, "u_width").as_ref(), 1.0 * ppp);
+                gl.uniform_1_f32(self.uloc(gl, lp, "u_width").as_ref(), 1.0 * ppp);
                 gl.uniform_1_f32(
-                    Self::uloc(gl, lp, "u_bias").as_ref(),
+                    self.uloc(gl, lp, "u_bias").as_ref(),
                     0.001 * frame.depth_unit,
                 );
-                gl.uniform_4_f32_slice(Self::uloc(gl, lp, "u_tint").as_ref(), &col);
+                gl.uniform_4_f32_slice(self.uloc(gl, lp, "u_tint").as_ref(), &col);
                 gl.bind_vertex_array(Some(m.edge_vao));
                 gl.draw_arrays_instanced(glow::TRIANGLES, 0, 6, m.edge_count);
             }
@@ -818,9 +833,9 @@ impl Renderer {
                 let p = self.flat_prog;
                 gl.use_program(Some(p));
                 Self::upload_dynamic(gl, &self.tris, &frame.overlay.tris);
-                gl.uniform_matrix_4_f32_slice(Self::uloc(gl, p, "u_mvp").as_ref(), false, &vpa);
+                gl.uniform_matrix_4_f32_slice(self.uloc(gl, p, "u_mvp").as_ref(), false, &vpa);
                 gl.uniform_1_f32(
-                    Self::uloc(gl, p, "u_bias").as_ref(),
+                    self.uloc(gl, p, "u_bias").as_ref(),
                     0.001 * frame.depth_unit,
                 );
                 gl.bind_vertex_array(Some(self.tris.vao));
@@ -833,13 +848,13 @@ impl Renderer {
             if !frame.overlay.lines.is_empty() {
                 gl.use_program(Some(lp));
                 Self::upload_dynamic(gl, &self.lines, &frame.overlay.lines);
-                gl.uniform_matrix_4_f32_slice(Self::uloc(gl, lp, "u_mvp").as_ref(), false, &vpa);
-                gl.uniform_1_f32(Self::uloc(gl, lp, "u_width").as_ref(), 1.6 * ppp);
+                gl.uniform_matrix_4_f32_slice(self.uloc(gl, lp, "u_mvp").as_ref(), false, &vpa);
+                gl.uniform_1_f32(self.uloc(gl, lp, "u_width").as_ref(), 1.6 * ppp);
                 gl.uniform_1_f32(
-                    Self::uloc(gl, lp, "u_bias").as_ref(),
+                    self.uloc(gl, lp, "u_bias").as_ref(),
                     0.002 * frame.depth_unit,
                 );
-                gl.uniform_4_f32_slice(Self::uloc(gl, lp, "u_tint").as_ref(), &[1.0; 4]);
+                gl.uniform_4_f32_slice(self.uloc(gl, lp, "u_tint").as_ref(), &[1.0; 4]);
                 gl.bind_vertex_array(Some(self.lines.vao));
                 gl.draw_arrays_instanced(
                     glow::TRIANGLES,
@@ -852,14 +867,14 @@ impl Renderer {
                 let p = self.point_prog;
                 gl.use_program(Some(p));
                 Self::upload_dynamic(gl, &self.points, &frame.overlay.points);
-                gl.uniform_matrix_4_f32_slice(Self::uloc(gl, p, "u_mvp").as_ref(), false, &vpa);
+                gl.uniform_matrix_4_f32_slice(self.uloc(gl, p, "u_mvp").as_ref(), false, &vpa);
                 gl.uniform_2_f32(
-                    Self::uloc(gl, p, "u_viewport").as_ref(),
+                    self.uloc(gl, p, "u_viewport").as_ref(),
                     viewport[0],
                     viewport[1],
                 );
                 gl.uniform_1_f32(
-                    Self::uloc(gl, p, "u_bias").as_ref(),
+                    self.uloc(gl, p, "u_bias").as_ref(),
                     0.004 * frame.depth_unit,
                 );
                 gl.bind_vertex_array(Some(self.points.vao));
@@ -901,25 +916,25 @@ impl Renderer {
             let p = self.mesh_prog;
             let vp = frame.view_proj;
             gl.use_program(Some(p));
-            gl.uniform_3_f32_slice(Self::uloc(gl, p, "u_eye").as_ref(), &frame.eye.to_array());
-            gl.uniform_3_f32_slice(Self::uloc(gl, p, "u_key").as_ref(), &key.to_array());
-            gl.uniform_3_f32_slice(Self::uloc(gl, p, "u_fill").as_ref(), &fill.to_array());
+            gl.uniform_3_f32_slice(self.uloc(gl, p, "u_eye").as_ref(), &frame.eye.to_array());
+            gl.uniform_3_f32_slice(self.uloc(gl, p, "u_key").as_ref(), &key.to_array());
+            gl.uniform_3_f32_slice(self.uloc(gl, p, "u_fill").as_ref(), &fill.to_array());
             for o in frame.objects.iter().filter(|o| filter(o)) {
                 let m = &self.cache[&o.id];
                 let mvp = vp * o.model;
                 let nm = Mat3::from_mat4(o.model).inverse().transpose();
                 gl.uniform_matrix_4_f32_slice(
-                    Self::uloc(gl, p, "u_mvp").as_ref(),
+                    self.uloc(gl, p, "u_mvp").as_ref(),
                     false,
                     &mvp.to_cols_array(),
                 );
                 gl.uniform_matrix_4_f32_slice(
-                    Self::uloc(gl, p, "u_model").as_ref(),
+                    self.uloc(gl, p, "u_model").as_ref(),
                     false,
                     &o.model.to_cols_array(),
                 );
                 gl.uniform_matrix_3_f32_slice(
-                    Self::uloc(gl, p, "u_normal_mat").as_ref(),
+                    self.uloc(gl, p, "u_normal_mat").as_ref(),
                     false,
                     &nm.to_cols_array(),
                 );
@@ -927,9 +942,9 @@ impl Renderer {
                 if frame.xray {
                     c[3] *= 0.35;
                 }
-                gl.uniform_4_f32_slice(Self::uloc(gl, p, "u_color").as_ref(), &c);
-                gl.uniform_1_f32(Self::uloc(gl, p, "u_rough").as_ref(), o.roughness);
-                gl.uniform_1_f32(Self::uloc(gl, p, "u_metal").as_ref(), o.metallic);
+                gl.uniform_4_f32_slice(self.uloc(gl, p, "u_color").as_ref(), &c);
+                gl.uniform_1_f32(self.uloc(gl, p, "u_rough").as_ref(), o.roughness);
+                gl.uniform_1_f32(self.uloc(gl, p, "u_metal").as_ref(), o.metallic);
                 Self::draw_tris(gl, m);
             }
         }

@@ -283,6 +283,273 @@ impl Mesh {
     }
 
     // ------------------------------------------------------------------
+    // Architecture: walls, openings, stairs, columns, roofs. They stand on z = 0.
+
+    /// A 2D outline (x, z) pushed `width` deep along Y, centered on y = 0. Closed, normals out.
+    pub fn prism(profile: &[Vec2], width: f32) -> Self {
+        let mut pts: Vec<Vec2> = profile.to_vec();
+        let area: f32 = (0..pts.len())
+            .map(|i| pts[i].perp_dot(pts[(i + 1) % pts.len()]))
+            .sum();
+        if area < 0.0 {
+            pts.reverse();
+        }
+        let n = pts.len() as u32;
+        let h = width.abs().max(1e-4) * 0.5;
+        let mut positions = Vec::with_capacity(pts.len() * 2);
+        for y in [-h, h] {
+            positions.extend(pts.iter().map(|p| Vec3::new(p.x, y, p.y)));
+        }
+        let mut faces = vec![(0..n).collect::<Vec<_>>(), (n..2 * n).rev().collect()];
+        for i in 0..n {
+            let j = (i + 1) % n;
+            faces.push(vec![i, i + n, j + n, j]);
+        }
+        Self { positions, faces }
+    }
+
+    /// A straight wall, `length` along X, `thickness` along Y.
+    pub fn wall(length: f32, height: f32, thickness: f32) -> Self {
+        let l = length * 0.5;
+        Self::prism(
+            &[
+                Vec2::new(-l, 0.0),
+                Vec2::new(l, 0.0),
+                Vec2::new(l, height),
+                Vec2::new(-l, height),
+            ],
+            thickness,
+        )
+    }
+
+    /// A wall with a rectangular window hole (`open_w` × `open_h`, centered, on a sill).
+    pub fn wall_window(length: f32, height: f32, thickness: f32, open_w: f32, open_h: f32) -> Self {
+        let l = length * 0.5;
+        let ow = (open_w * 0.5).clamp(0.01, (l - 0.02).max(0.01));
+        let oh = open_h.clamp(0.02, (height - 0.04).max(0.02));
+        let sill = ((height - oh) * 0.5).clamp(0.02, 0.9_f32.max(0.02));
+        let sill = sill.min(height - oh - 0.02).max(0.02);
+        let outer = [
+            Vec2::new(-l, 0.0),
+            Vec2::new(l, 0.0),
+            Vec2::new(l, height),
+            Vec2::new(-l, height),
+        ];
+        let inner = [
+            Vec2::new(-ow, sill),
+            Vec2::new(ow, sill),
+            Vec2::new(ow, sill + oh),
+            Vec2::new(-ow, sill + oh),
+        ];
+        Self::frame(&outer, &inner, thickness)
+    }
+
+    /// A solid with an outer and an inner outline (both counter-clockwise, 4 corners each):
+    /// a slab with a hole through it.
+    pub fn frame(outer: &[Vec2; 4], inner: &[Vec2; 4], thickness: f32) -> Self {
+        let h = thickness.abs().max(1e-4) * 0.5;
+        let mut positions = Vec::with_capacity(16);
+        // 0..4 outer front, 4..8 inner front, 8..12 outer back, 12..16 inner back
+        for y in [-h, h] {
+            positions.extend(outer.iter().map(|p| Vec3::new(p.x, y, p.y)));
+            positions.extend(inner.iter().map(|p| Vec3::new(p.x, y, p.y)));
+        }
+        let mut faces = Vec::with_capacity(16);
+        for k in 0..4u32 {
+            let n = (k + 1) % 4;
+            // Front ring (normal -Y) and back ring (normal +Y).
+            faces.push(vec![k, n, 4 + n, 4 + k]);
+            faces.push(vec![8 + k, 12 + k, 12 + n, 8 + n]);
+            // Outside and inside of the hole.
+            faces.push(vec![k, 8 + k, 8 + n, n]);
+            faces.push(vec![4 + k, 4 + n, 12 + n, 12 + k]);
+        }
+        Self { positions, faces }
+    }
+
+    /// A wall with a door opening (`open_w` wide, `open_h` high) at the bottom middle.
+    pub fn wall_door(length: f32, height: f32, thickness: f32, open_w: f32, open_h: f32) -> Self {
+        let l = length * 0.5;
+        let ow = (open_w * 0.5).clamp(0.01, (l - 0.02).max(0.01));
+        let oh = open_h.clamp(0.02, (height - 0.02).max(0.02));
+        Self::prism(
+            &[
+                Vec2::new(-l, 0.0),
+                Vec2::new(-ow, 0.0),
+                Vec2::new(-ow, oh),
+                Vec2::new(ow, oh),
+                Vec2::new(ow, 0.0),
+                Vec2::new(l, 0.0),
+                Vec2::new(l, height),
+                Vec2::new(-l, height),
+            ],
+            thickness,
+        )
+    }
+
+    /// A wall with a round-topped arch opening: `span` wide, straight sides up to `spring`.
+    pub fn arch(
+        length: f32,
+        height: f32,
+        thickness: f32,
+        span: f32,
+        spring: f32,
+        segments: u32,
+    ) -> Self {
+        let l = length * 0.5;
+        let r = (span * 0.5).clamp(0.01, (l - 0.02).max(0.01));
+        let spring = spring.clamp(0.0, (height - r - 0.02).max(0.0));
+        let segs = segments.clamp(2, 64);
+        let mut pts = vec![Vec2::new(-l, 0.0), Vec2::new(-r, 0.0)];
+        for s in 0..=segs {
+            let a = PI * (1.0 - s as f32 / segs as f32);
+            pts.push(Vec2::new(r * a.cos(), spring + r * a.sin()));
+        }
+        pts.extend([
+            Vec2::new(r, 0.0),
+            Vec2::new(l, 0.0),
+            Vec2::new(l, height),
+            Vec2::new(-l, height),
+        ]);
+        Self::prism(&pts, thickness)
+    }
+
+    /// A straight flight of `steps` stairs rising along +X: `run` long, `height` high,
+    /// `width` wide.
+    pub fn stairs(steps: u32, run: f32, height: f32, width: f32) -> Self {
+        let n = steps.clamp(1, 200);
+        let d = run / n as f32;
+        let h = height / n as f32;
+        let x0 = -run * 0.5;
+        let mut pts = vec![
+            Vec2::new(x0, 0.0),
+            Vec2::new(x0 + run, 0.0),
+            Vec2::new(x0 + run, height),
+        ];
+        for k in 1..=n {
+            let x = x0 + run - k as f32 * d;
+            pts.push(Vec2::new(x, height - (k - 1) as f32 * h));
+            if k < n {
+                pts.push(Vec2::new(x, height - k as f32 * h));
+            }
+        }
+        Self::prism(&pts, width)
+    }
+
+    /// A surface of revolution around Z through the (radius, z) points, bottom to top, with
+    /// flat caps.
+    pub fn lathe(profile: &[Vec2], segments: u32) -> Self {
+        let seg = segments.max(3);
+        let mut positions = Vec::with_capacity(profile.len() * seg as usize);
+        for p in profile {
+            for s in 0..seg {
+                let a = TAU * s as f32 / seg as f32;
+                positions.push(Vec3::new(p.x * a.cos(), p.x * a.sin(), p.y));
+            }
+        }
+        let rings = profile.len() as u32;
+        let mut faces = vec![(0..seg).rev().collect::<Vec<_>>()];
+        for r in 0..rings.saturating_sub(1) {
+            let (lo, hi) = (r * seg, (r + 1) * seg);
+            for s in 0..seg {
+                let n = (s + 1) % seg;
+                faces.push(vec![lo + s, lo + n, hi + n, hi + s]);
+            }
+        }
+        let top = (rings - 1) * seg;
+        faces.push((top..top + seg).collect());
+        Self { positions, faces }
+    }
+
+    /// A classical column: square-ish base, round shaft, capital.
+    pub fn column(diameter: f32, height: f32, segments: u32) -> Self {
+        let r = diameter * 0.5;
+        let h = height.max(0.05);
+        let b = (h * 0.06).min(r);
+        Self::lathe(
+            &[
+                Vec2::new(r * 1.35, 0.0),
+                Vec2::new(r * 1.35, b),
+                Vec2::new(r * 1.05, b * 1.5),
+                Vec2::new(r, b * 2.0),
+                Vec2::new(r * 0.9, h - b * 2.0),
+                Vec2::new(r * 1.05, h - b * 1.5),
+                Vec2::new(r * 1.35, h - b),
+                Vec2::new(r * 1.35, h),
+            ],
+            segments,
+        )
+    }
+
+    /// A gable roof: `span` across X, `length` along Y, ridge `rise` above the eaves.
+    pub fn gable_roof(span: f32, length: f32, rise: f32) -> Self {
+        let s = span * 0.5;
+        Self::prism(
+            &[
+                Vec2::new(-s, 0.0),
+                Vec2::new(s, 0.0),
+                Vec2::new(0.0, rise.max(0.01)),
+            ],
+            length,
+        )
+    }
+
+    /// A flat floor slab, `size_x` × `size_y`, `thickness` thick, standing on z = 0.
+    pub fn slab(size_x: f32, size_y: f32, thickness: f32) -> Self {
+        let l = size_x * 0.5;
+        Self::prism(
+            &[
+                Vec2::new(-l, 0.0),
+                Vec2::new(l, 0.0),
+                Vec2::new(l, thickness.max(1e-4)),
+                Vec2::new(-l, thickness.max(1e-4)),
+            ],
+            size_y,
+        )
+    }
+
+    /// Gives an open surface (or any mesh) thickness: an offset copy along the vertex normals,
+    /// joined to the original along the open borders.
+    pub fn solidify(&self, thickness: f32) -> Mesh {
+        let normals = self.vertex_normals();
+        let n = self.positions.len() as u32;
+        let mut out = Mesh {
+            positions: self.positions.clone(),
+            faces: self.faces.clone(),
+        };
+        out.positions.extend(
+            self.positions
+                .iter()
+                .zip(&normals)
+                .map(|(&p, &nr)| p - nr * thickness),
+        );
+        for f in &self.faces {
+            out.faces.push(f.iter().rev().map(|&i| i + n).collect());
+        }
+        // Border edges are used by exactly one face.
+        let mut count: HashMap<(u32, u32), u32> = HashMap::new();
+        let face_edges = || {
+            self.faces
+                .iter()
+                .flat_map(|f| (0..f.len()).map(move |i| (f[i], f[(i + 1) % f.len()])))
+        };
+        for (a, b) in face_edges() {
+            *count.entry(edge_key(a, b)).or_default() += 1;
+        }
+        for (a, b) in face_edges() {
+            if count[&edge_key(a, b)] == 1 {
+                out.faces.push(vec![b, a, a + n, b + n]);
+            }
+        }
+        if thickness < 0.0 {
+            for f in &mut out.faces {
+                f.reverse();
+            }
+        }
+        out
+    }
+
+    // ------------------------------------------------------------------
     // Queries
 
     pub fn face_normal(&self, f: usize) -> Vec3 {
@@ -1220,6 +1487,69 @@ mod tests {
         count
             .iter()
             .all(|(&(a, b), &c)| c == 1 && count.get(&(b, a)) == Some(&1))
+    }
+
+    fn volume(m: &Mesh) -> f32 {
+        m.triangles()
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.v.map(|i| m.positions[i as usize]);
+                a.dot(b.cross(c)) / 6.0
+            })
+            .sum()
+    }
+
+    #[test]
+    fn architecture_pieces_are_closed_and_point_out() {
+        let pieces = [
+            ("wall", Mesh::wall(4.0, 2.5, 0.2), 4.0 * 2.5 * 0.2),
+            (
+                "window",
+                Mesh::wall_window(4.0, 2.5, 0.2, 1.2, 1.2),
+                (4.0 * 2.5 - 1.2 * 1.2) * 0.2,
+            ),
+            (
+                "door",
+                Mesh::wall_door(4.0, 2.5, 0.2, 1.0, 2.1),
+                (4.0 * 2.5 - 1.0 * 2.1) * 0.2,
+            ),
+            (
+                "stairs",
+                Mesh::stairs(4, 2.0, 2.0, 1.0),
+                2.0 * 2.0 * 1.0 * 5.0 / 8.0,
+            ),
+            (
+                "roof",
+                Mesh::gable_roof(4.0, 5.0, 1.5),
+                4.0 * 1.5 * 0.5 * 5.0,
+            ),
+            ("slab", Mesh::slab(4.0, 3.0, 0.2), 4.0 * 3.0 * 0.2),
+        ];
+        for (name, m, expected) in pieces {
+            assert!(is_closed(&m), "{name} is not closed");
+            let v = volume(&m);
+            assert!(
+                (v - expected).abs() < 1e-3,
+                "{name}: volume {v}, expected {expected}"
+            );
+        }
+        for m in [
+            Mesh::arch(4.0, 3.0, 0.3, 1.6, 1.2, 12),
+            Mesh::column(0.5, 3.0, 16),
+        ] {
+            assert!(is_closed(&m));
+            assert!(volume(&m) > 0.0);
+        }
+    }
+
+    #[test]
+    fn solidify_closes_a_plane() {
+        let m = Mesh::plane(2.0, 2).solidify(0.1);
+        assert!(is_closed(&m));
+        assert!((volume(&m) - 0.4).abs() < 1e-3);
+        let m = Mesh::plane(2.0, 1).solidify(-0.1);
+        assert!(is_closed(&m));
+        assert!((volume(&m) - 0.4).abs() < 1e-3);
     }
 
     #[test]
