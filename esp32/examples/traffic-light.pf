@@ -1,0 +1,13 @@
+# Traffic light: red on pin 25, yellow on pin 26, green on pin 27.
+on 25
+wait 3000
+on 26
+wait 1000
+off 25
+off 26
+on 27
+wait 3000
+off 27
+on 26
+wait 1000
+off 26

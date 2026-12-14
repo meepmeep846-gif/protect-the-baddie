@@ -33,6 +33,8 @@ It runs in **Safari on iPad** (no App Store, no Mac, no fees) and also as a desk
 - Save a picture of the 3D view as PNG
 - **Files**: autosave in the browser, save/open project files (`.polyforge.json`), import / export OBJ
   (opens in most other 3D apps and 3D-printing slicers)
+- **ESP32**: switch, dim, move and read the parts wired to an ESP32 over Wi-Fi, and program it
+  from steps (or as text). The program stays on the board and runs without the app. See below.
 
 ## Use it on your iPad (free)
 
@@ -75,6 +77,50 @@ browser's IndexedDB storage.
 
 A hardware keyboard works too (Blender-style keys: Tab, G/R/S, E, I, X, Shift+D, Ctrl+Z, …).
 See **Help → Touch & keyboard controls** in the app.
+
+## Control and program an ESP32
+
+Polyforge talks to ESP32 boards (ESP32, ESP32-S3, ESP32-C3) that run its firmware
+(`esp32/PolyforgeESP32`). Tap **ESP32** in the header.
+
+1. **Install the firmware once** from a computer with Chrome or Edge: open the installer at
+   `https://<your-user>.github.io/<repo-name>/esp32/`, plug the board in by USB and press **Install**.
+   (Or open `esp32/PolyforgeESP32` in the Arduino IDE with ESP32 core 3 or newer.)
+2. **Wi-Fi**: the board opens a Wi-Fi called `Polyforge-…`. Join it from the iPad; a page asks for
+   your own Wi-Fi. Hold BOOT for 3 seconds to set it up again later.
+3. **Open `http://polyforge.local`** in Safari. The ESP32 loads Polyforge from GitHub Pages into its own
+   address, which is the only way Safari lets a page talk to a device on the network. The ESP32
+   window opens by itself. Projects saved there are kept separately from the normal web app.
+
+In the window:
+
+- **Control**: add the parts you wired (light/switch, dimmer, servo, buzzer, button, sensor), pick
+  their pins and use them live.
+- **Program**: build a program from steps: switch, brightness, servo, tone, wait, wait until,
+  repeat, forever, if / otherwise, sensor sets output, message, stop. **Run** sends it to the board,
+  which saves it and runs it, also after a restart. The running step lights up. Nine examples
+  (blink, traffic light, servo sweep, night light, melody, …) are included in `esp32/examples`.
+- **Firmware**: board details, firmware updates over Wi-Fi (from this site, or your own `.bin`),
+  Wi-Fi settings, restart.
+
+The programs are plain text, one step per line:
+
+```text
+# Blink the LED on pin 2
+on 2
+wait 500
+off 2
+wait 500
+```
+
+`esp32/PolyforgeESP32/pf_lang.h` runs them on the board; `src/esp.rs` reads and writes them in the
+app; `esp32/test/lang_test.cpp` tests the board side on a computer
+(`g++ -std=c++17 esp32/test/lang_test.cpp && ./a.out esp32/examples`).
+
+The board's web API (all JSON, `POST`s need the header `X-Polyforge: 1`):
+`GET /api/info`, `GET /api/state?in=4&analog=34`, `POST /api/cmd` (live steps),
+`GET|POST /api/program?run=1`, `POST /api/run`, `POST /api/reset`, `POST /api/update` (firmware
+image as the body), `GET|POST /api/wifi`, `GET /api/scan`, `POST /api/restart`.
 
 ## Publish it for free
 
@@ -121,6 +167,10 @@ cargo test
 | `src/render.rs` | WebGL2 / OpenGL renderer (shaded meshes, outlines, grid, overlays) |
 | `src/app.rs` | User interface, tools, gestures, gizmo, undo |
 | `src/io.rs` | File open/save on web and desktop |
+| `src/app/esp_ui.rs` | The ESP32 window: connection, live parts, step editor, firmware updates |
+| `src/esp.rs` | The ESP32 step language in the app (read, write, check) |
+| `src/net.rs` | Small HTTP client (fetch on the web, a socket on desktop) |
+| `esp32/` | ESP32 firmware, its step language, examples, tests and the install page |
 
 ## License
 

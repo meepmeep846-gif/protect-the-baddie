@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Polyforge ESP32 – install the firmware</title>
+<meta name="theme-color" content="#232326">
+<link rel="icon" type="image/png" href="../assets/icon-192.png">
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #232326; color: #ececee; font: 17px/1.5 -apple-system, system-ui, sans-serif; }
+  main { max-width: 660px; margin: 0 auto; padding: 28px 18px 60px; }
+  h1 { font-size: 28px; margin: 0 0 4px; }
+  h1 b { color: #ff9632; }
+  h2 { font-size: 19px; margin: 0 0 8px; }
+  .sub { color: #a8a8ad; margin: 0 0 22px; }
+  .card { background: #2e2e33; border: 1px solid #45454c; border-radius: 18px; padding: 18px 20px; margin: 16px 0; }
+  ol { margin: 0; padding-left: 22px; }
+  li { margin: 6px 0; }
+  a { color: #ffb060; }
+  code { background: #1d1d20; border-radius: 6px; padding: 1px 6px; font-size: 15px; }
+  .install { margin: 14px 0 4px; }
+  /* Until the installer has loaded, its messages for other browsers stay hidden. */
+  esp-web-install-button:not(:defined) > span { display: none; }
+  .install button { font: inherit; font-weight: 600; background: #ff9632; color: #1b1b1b; border: 0; border-radius: 12px; padding: 13px 22px; cursor: pointer; }
+  .note { color: #a8a8ad; font-size: 15px; }
+  .warn { color: #ffc450; }
+  table { border-collapse: collapse; font-size: 15px; }
+  td { padding: 3px 14px 3px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>&#9670; <b>Polyforge</b> ESP32</h1>
+  <p class="sub">Firmware that lets the Polyforge app switch, dim, move and program an ESP32 over Wi-Fi. <span id="version"></span></p>
+
+  <div class="card">
+    <h2>1. Install it (once, from a computer)</h2>
+    <ol>
+      <li>Plug the ESP32 into a computer with a USB cable. Use <b>Chrome</b> or <b>Edge</b> (an iPad can't do this step).</li>
+      <li>Press <b>Install</b> and pick the board's port. It takes about a minute.</li>
+    </ol>
+    <div class="install">
+      <esp-web-install-button manifest="manifest.json">
+        <button slot="activate">Install</button>
+        <span slot="unsupported" class="warn">This browser can't talk to USB devices. Open this page in Chrome or Edge on a computer.</span>
+        <span slot="not-allowed" class="warn">Open this page over https.</span>
+      </esp-web-install-button>
+    </div>
+    <p class="note">No port shows up? Hold the board's BOOT button while you plug it in, or install the USB driver for its chip (CP210x or CH340). Works with ESP32, ESP32-S3 and ESP32-C3 boards.</p>
+  </div>
+
+  <div class="card">
+    <h2>2. Put it on your Wi-Fi (from the iPad)</h2>
+    <ol>
+      <li>The ESP32 opens its own Wi-Fi called <b>Polyforge-…</b>. Join it in the iPad's Settings.</li>
+      <li>A page opens (or open <code>http://192.168.4.1</code>). Choose your Wi-Fi, type its password and press <b>Connect</b>.</li>
+      <li>Hold BOOT for 3 seconds to choose another Wi-Fi later.</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2>3. Open Polyforge from the ESP32</h2>
+    <ol>
+      <li>Back on your own Wi-Fi, open <a href="http://polyforge.local/"><code>http://polyforge.local</code></a> in Safari (or the address the setup page showed).</li>
+      <li>Polyforge loads with the ESP32 window open. Add your parts, switch them, or build a program from steps. The program stays on the ESP32 and runs on its own.</li>
+      <li>Tip: share &#8594; <i>Add to Home Screen</i> to keep it as an app.</li>
+    </ol>
+    <p class="note">Why this way: Safari only lets a page talk to a device on your network if the page comes from that device. So the ESP32 hands out Polyforge itself, loaded fresh from the internet.</p>
+  </div>
+
+  <div class="card">
+    <h2>Other ways</h2>
+    <p class="note">Updates install from the app (ESP32 window &#8594; Firmware). To flash by hand, write the full image at <code>0x0</code>, e.g. <code>esptool.py write_flash 0x0 full-esp32.bin</code>.</p>
+    <table class="note">
+      <tr><td>ESP32</td><td><a href="full-esp32.bin">full-esp32.bin</a></td><td><a href="firmware-esp32.bin">update only</a></td></tr>
+      <tr><td>ESP32-S3</td><td><a href="full-esp32s3.bin">full-esp32s3.bin</a></td><td><a href="firmware-esp32s3.bin">update only</a></td></tr>
+      <tr><td>ESP32-C3</td><td><a href="full-esp32c3.bin">full-esp32c3.bin</a></td><td><a href="firmware-esp32c3.bin">update only</a></td></tr>
+    </table>
+    <p class="note">Or build it with the Arduino IDE (ESP32 core 3 or newer): open <code>esp32/PolyforgeESP32</code> from the <a href="https://github.com/meepmeep846-gif/protect-the-baddie">source code</a>.</p>
+  </div>
+  <p class="note"><a href="../">&#8592; Back to Polyforge</a></p>
+</main>
+<script>
+  fetch("manifest.json", { cache: "no-store" })
+    .then((r) => r.json())
+    .then((m) => { document.getElementById("version").textContent = "Version " + m.version + "."; })
+    .catch(() => {});
+</script>
+</body>
+</html>

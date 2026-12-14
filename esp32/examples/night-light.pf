@@ -1,0 +1,8 @@
+# Night light: the LED on pin 2 goes on when it gets dark.
+# Light sensor (LDR) from 3.3V to pin 35, and a 10k resistor from pin 35 to GND.
+if analog 35 < 1200
+  on 2
+else
+  off 2
+end
+wait 200

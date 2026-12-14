@@ -14,12 +14,14 @@ use crate::render::{FrameDesc, MeshGpuData, ObjectDraw, Overlay, Renderer};
 use crate::scene::{Object, Scene, Transform};
 use crate::sculpt::{Brush, BrushSettings, GrabState, SculptSession};
 
+mod esp_ui;
 mod glass;
 mod sculpt_ui;
 
 use glass::Icon;
 
 const APP_KEY: &str = "polyforge-state";
+const ESP_KEY: &str = "polyforge-esp32";
 const AXIS_COLORS: [Color32; 3] = [
     Color32::from_rgb(232, 64, 80),
     Color32::from_rgb(120, 200, 40),
@@ -520,6 +522,8 @@ pub struct PolyforgeApp {
     orbit_moved_at: (f64, u64),
     /// Where the floating toolbar was drawn last frame (to keep other overlays clear of it).
     toolbar_rect: Rect,
+    /// The ESP32 window: control and program a board over Wi-Fi.
+    esp: esp_ui::EspPanel,
 }
 
 /// Memory the undo history may use before old steps are dropped.
@@ -692,8 +696,14 @@ impl PolyforgeApp {
             orbit_velocity: Vec2::ZERO,
             orbit_moved_at: (0.0, 0),
             toolbar_rect: Rect::NOTHING,
+            esp: esp_ui::EspPanel::new(Default::default()),
         };
         if let Some(storage) = cc.storage {
+            if let Some(esp) = eframe::get_value::<esp_ui::EspSaved>(storage, ESP_KEY) {
+                let open = app.esp.open;
+                app.esp = esp_ui::EspPanel::new(esp);
+                app.esp.open = open;
+            }
             if let Some(saved) = eframe::get_value::<SavedState>(storage, APP_KEY) {
                 app.scene = saved.scene;
                 app.camera = saved.camera;
@@ -2422,6 +2432,12 @@ impl PolyforgeApp {
                 .clicked()
             {
                 self.settings.wireframe = !self.settings.wireframe;
+            }
+            if glass::chip(ui, Some(Icon::Chip), "ESP32", self.esp.open)
+                .on_hover_text("Control and program an ESP32 board over Wi-Fi")
+                .clicked()
+            {
+                self.esp.open = !self.esp.open;
             }
         });
         ui.add_space(2.0);
@@ -4743,6 +4759,8 @@ impl eframe::App for PolyforgeApp {
         self.floating_toolbar(&ctx, viewport_rect);
         self.last_op_panel(&ctx, viewport_rect);
         self.help_windows(&ctx);
+        self.esp.tick(&ctx);
+        self.esp.window(&ctx);
 
         if self.drag.is_some() || self.stroke.is_some() {
             ctx.request_repaint();
@@ -4769,7 +4787,8 @@ impl eframe::App for PolyforgeApp {
             return;
         }
         let light =
-            serde_json::to_string(&(&self.camera, &self.settings, &self.brush)).unwrap_or_default();
+            serde_json::to_string(&(&self.camera, &self.settings, &self.brush, &self.esp.saved))
+                .unwrap_or_default();
         let key = (self.edit_counter, light);
         if self.last_saved.as_ref() == Some(&key) {
             return;
@@ -4801,6 +4820,7 @@ impl eframe::App for PolyforgeApp {
             mode: Some(self.mode),
         };
         eframe::set_value(storage, APP_KEY, &state);
+        eframe::set_value(storage, ESP_KEY, &self.esp.saved);
         self.last_saved = Some(key);
     }
 

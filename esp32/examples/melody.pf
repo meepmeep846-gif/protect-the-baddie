@@ -1,0 +1,9 @@
+# Melody: a buzzer on pin 23 plays a short tune when the button on pin 4 is pressed.
+wait 4 low
+log Playing!
+tone 23 523 200
+tone 23 659 200
+tone 23 784 200
+tone 23 0 100
+tone 23 1047 400
+wait 4 high

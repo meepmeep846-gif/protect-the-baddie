@@ -1,0 +1,4 @@
+# Knob: a potentiometer on pin 34 turns the servo on pin 13.
+# Wire the knob's middle leg to pin 34 and its outer legs to 3.3V and GND.
+map 34 servo 13
+wait 20

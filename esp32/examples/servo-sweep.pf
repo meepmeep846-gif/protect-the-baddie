@@ -1,0 +1,5 @@
+# Servo sweep: a servo on pin 13 moves slowly from side to side.
+servo 13 0 1500
+wait 300
+servo 13 180 1500
+wait 300
