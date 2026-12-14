@@ -1,0 +1,11 @@
+# Fireflies: LEDs on pins 25, 26 and 27 flicker at random.
+if chance 30
+  toggle 25
+end
+if chance 30
+  toggle 26
+end
+if chance 30
+  toggle 27
+end
+wait 150

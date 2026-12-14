@@ -1,0 +1,5 @@
+# Blink: the LED on pin 2 (built into many ESP32 boards) blinks once a second.
+on 2
+wait 500
+off 2
+wait 500

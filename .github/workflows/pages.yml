@@ -23,6 +23,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked
+      - name: Test the ESP32 step language
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -o "$RUNNER_TEMP/lang_test" esp32/test/lang_test.cpp
+          "$RUNNER_TEMP/lang_test" esp32/examples
 
   build-web:
     runs-on: ubuntu-latest
@@ -38,13 +42,72 @@ jobs:
           version: latest
       - name: Build
         run: trunk build --release --public-url "/${{ github.event.repository.name }}/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: dist
+
+  # The ESP32 firmware, for the install page and for updates from the app.
+  firmware:
+    runs-on: ubuntu-latest
+    env:
+      CORE: "4.0.0"
+      CHIPS: esp32,esp32s3,esp32c3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.arduino15
+          key: arduino-esp32-${{ env.CORE }}-${{ hashFiles('esp32/ci/trim_index.py') }}
+      - name: Install the ESP32 core
+        run: |
+          curl -fsSL --retry 4 -o "$RUNNER_TEMP/full.json" https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          python3 esp32/ci/trim_index.py "$RUNNER_TEMP/full.json" "$RUNNER_TEMP/package_polyforge_index.json" "$CORE" "$CHIPS"
+          export ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS="file://$RUNNER_TEMP/package_polyforge_index.json"
+          arduino-cli core update-index
+          arduino-cli core install "esp32:esp32@$CORE"
+          echo "ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS=$ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          for chip in ${CHIPS//,/ }; do
+            arduino-cli compile --fqbn "esp32:esp32:$chip" --warnings all --output-dir "build/$chip" esp32/PolyforgeESP32
+          done
+      - name: Put the install page together
+        run: |
+          version=$(sed -n 's/^#define PF_VERSION "\(.*\)"/\1/p' esp32/PolyforgeESP32/PolyforgeESP32.ino)
+          mkdir -p out
+          for chip in ${CHIPS//,/ }; do
+            cp "build/$chip/PolyforgeESP32.ino.bin" "out/firmware-$chip.bin"
+            cp "build/$chip/PolyforgeESP32.ino.merged.bin" "out/full-$chip.bin"
+          done
+          python3 esp32/ci/manifest.py "$version" > out/manifest.json
+          cp esp32/web/index.html out/
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: esp32
+          path: out
+
+  pages:
+    needs: [build-web, firmware]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: web
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: esp32
+          path: dist/esp32
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist
 
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: [test, build-web]
+    needs: [test, pages]
     runs-on: ubuntu-latest
     environment:
       name: github-pages

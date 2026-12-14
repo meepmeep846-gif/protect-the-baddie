@@ -25,7 +25,7 @@ eframe = { version = "0.38", default-features = false, features = ["glow", "defa
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "HtmlElement", "HtmlAnchorElement", "HtmlInputElement", "Blob", "BlobPropertyBag", "Url", "File", "FileList", "FileReader", "Event", "EventTarget", "ProgressEvent", "CssStyleDeclaration", "PointerEvent", "MouseEvent", "TouchEvent", "TouchList", "Touch", "AddEventListenerOptions", "DomRect", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbDatabase", "IdbTransaction", "IdbTransactionMode", "IdbObjectStore", "DomStringList", "Response"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "HtmlElement", "HtmlAnchorElement", "HtmlInputElement", "Blob", "BlobPropertyBag", "Url", "File", "FileList", "FileReader", "Event", "EventTarget", "ProgressEvent", "CssStyleDeclaration", "PointerEvent", "MouseEvent", "TouchEvent", "TouchList", "Touch", "AddEventListenerOptions", "DomRect", "IdbFactory", "IdbOpenDbRequest", "IdbRequest", "IdbDatabase", "IdbTransaction", "IdbTransactionMode", "IdbObjectStore", "DomStringList", "Response", "Request", "RequestInit", "RequestCache", "Headers", "AbortController", "AbortSignal"] }
 
 [profile.release]
 opt-level = 3

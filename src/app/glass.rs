@@ -83,6 +83,20 @@ pub enum Icon {
     Torus,
     Capsule,
     Ball,
+    // ESP32
+    Chip,
+    Play,
+    Stop,
+    Upload,
+    Download,
+    Wifi,
+    Lamp,
+    Dimmer,
+    ServoArm,
+    Bell,
+    PushButton,
+    Gauge,
+    Steps,
 }
 
 /// Animation state handed to an icon: all values run from 0 to 1.
@@ -1443,6 +1457,158 @@ fn draw(pen: Pen, icon: Icon, a: Anim) {
                 12,
             ));
             pen.faded(0.8).dot(9.0, 8.5, 1.5);
+        }
+        Icon::Chip => {
+            let p = pen.rotated(0.12 * turn, 12.0, 12.0);
+            p.rect_fill(6.5, 6.5, 17.5, 17.5, 0.22 + 0.25 * a.selected);
+            p.rect(6.5, 6.5, 17.5, 17.5);
+            p.faded(0.75).rect(9.5, 9.5, 14.5, 14.5);
+            for k in 0..3 {
+                let t = 9.0 + 3.0 * k as f32;
+                let out = 3.2 + 0.8 * h;
+                p.line(&[(t, 6.5), (t, 6.5 - out)]);
+                p.line(&[(t, 17.5), (t, 17.5 + out)]);
+                p.line(&[(6.5, t), (6.5 - out, t)]);
+                p.line(&[(17.5, t), (17.5 + out, t)]);
+            }
+            p.faded(0.5 + 0.5 * pulse)
+                .dot(12.0, 12.0, 1.2 + 0.6 * pulse);
+        }
+        Icon::Play => {
+            let p = pen.moved(0.8 * h, 0.0);
+            let s = 1.0 + 0.12 * pulse;
+            let pts = [
+                (8.0 - 0.5 * s, 12.0 - 7.0 * s),
+                (8.0 - 0.5 * s, 12.0 + 7.0 * s),
+                (8.0 + 11.0 * s, 12.0),
+            ];
+            p.fill(&pts, 0.35 + 0.4 * a.selected);
+            p.closed(&pts);
+        }
+        Icon::Stop => {
+            let d = 6.5 - 0.6 * pulse;
+            let pts = [
+                (12.0 - d, 12.0 - d),
+                (12.0 + d, 12.0 - d),
+                (12.0 + d, 12.0 + d),
+                (12.0 - d, 12.0 + d),
+            ];
+            pen.fill(&pts, 0.3 + 0.2 * h);
+            pen.closed(&pts);
+        }
+        Icon::Upload => {
+            let lift = -2.0 * h - 3.0 * pulse;
+            pen.line(&[(5.0, 15.0), (5.0, 19.5), (19.0, 19.5), (19.0, 15.0)]);
+            pen.moved(0.0, lift).arrow((12.0, 15.5), (12.0, 4.5), 3.6);
+        }
+        Icon::Download => {
+            let drop = 1.5 * h + 3.0 * pulse;
+            pen.line(&[(5.0, 15.0), (5.0, 19.5), (19.0, 19.5), (19.0, 15.0)]);
+            pen.moved(0.0, drop - 1.5)
+                .arrow((12.0, 4.0), (12.0, 15.0), 3.6);
+        }
+        Icon::Wifi => {
+            let wave = (a.click.min(1.0) * 3.0).floor() as i32;
+            for k in 0..3 {
+                let r = 4.5 + 4.2 * k as f32;
+                let lit = h > 0.5 || a.click >= 1.0 || wave >= k;
+                pen.faded(if lit { 1.0 } else { 0.35 })
+                    .arc(12.0, 19.0, r, -PI * 0.78, -PI * 0.22);
+            }
+            pen.dot(12.0, 18.6, 1.8);
+        }
+        Icon::Lamp => {
+            let glow = (0.25 + 0.5 * a.selected + 0.3 * h + 0.5 * pulse).min(1.0);
+            let bulb = Pen::ellipse_pts(12.0, 10.0, 6.2, 6.2, PI * 0.78, PI * 2.22, 26);
+            let mut shape = bulb.clone();
+            shape.extend([(14.2, 17.0), (9.8, 17.0)]);
+            pen.fill(&shape, glow * 0.5);
+            pen.line(&bulb);
+            pen.line(&[(bulb[0].0, bulb[0].1), (9.8, 17.0)]);
+            pen.line(&[
+                (bulb[bulb.len() - 1].0, bulb[bulb.len() - 1].1),
+                (14.2, 17.0),
+            ]);
+            pen.line(&[(9.6, 17.2), (14.4, 17.2)]);
+            pen.line(&[(10.2, 20.0), (13.8, 20.0)]);
+            if a.selected > 0.3 || pulse > 0.1 {
+                let f = pen.faded((a.selected + pulse).min(1.0) * 0.8);
+                f.line(&[(3.0, 10.0), (1.6, 10.0)]);
+                f.line(&[(21.0, 10.0), (22.4, 10.0)]);
+                f.line(&[(5.6, 3.6), (4.6, 2.6)]);
+                f.line(&[(18.4, 3.6), (19.4, 2.6)]);
+            }
+        }
+        Icon::Dimmer => {
+            let k = 0.5 + 0.35 * (h + pulse).min(1.0);
+            pen.circle(12.0, 12.0, 8.0);
+            let half = Pen::ellipse_pts(12.0, 12.0, 8.0, 8.0, -PI * 0.5, PI * 0.5, 16);
+            pen.fill(&half, 0.45);
+            let a1 = -PI * 0.5 + PI * 2.0 * k;
+            pen.faded(0.9)
+                .line(&[(12.0, 12.0), (12.0 + 5.5 * a1.cos(), 12.0 + 5.5 * a1.sin())]);
+            pen.dot(12.0, 12.0, 1.4);
+        }
+        Icon::ServoArm => {
+            pen.rect_fill(4.0, 11.0, 20.0, 20.0, 0.2);
+            pen.rect(4.0, 11.0, 20.0, 20.0);
+            pen.circle(9.0, 11.0, 2.4);
+            let ang = -0.9 + 0.7 * h + 1.2 * pulse;
+            let p = pen.rotated(ang, 9.0, 11.0);
+            p.line(&[(9.0, 11.0), (19.5, 11.0)]);
+            p.dot(19.5, 11.0, 1.3);
+        }
+        Icon::Bell => {
+            let p = pen.rotated(0.35 * (pulse * 9.0).sin() * pulse + 0.12 * h, 12.0, 3.5);
+            let mut body = vec![(5.0, 17.0)];
+            body.extend(Pen::ellipse_pts(12.0, 10.0, 6.0, 6.0, PI, TAU, 16));
+            body.push((19.0, 17.0));
+            p.fill(&body, 0.25);
+            p.line(&body);
+            p.line(&[(4.0, 17.0), (20.0, 17.0)]);
+            p.line(&[(12.0, 2.6), (12.0, 4.0)]);
+            p.arc(12.0, 18.6, 2.0, 0.0, PI);
+        }
+        Icon::PushButton => {
+            let press = 1.6 * (h * 0.5 + pulse).min(1.0);
+            pen.rect_fill(4.0, 14.0, 20.0, 19.5, 0.2);
+            pen.rect(4.0, 14.0, 20.0, 19.5);
+            let p = pen.moved(0.0, press);
+            p.fill(
+                &[(8.0, 8.0), (16.0, 8.0), (16.0, 14.0), (8.0, 14.0)],
+                0.35 + 0.3 * a.selected,
+            );
+            p.line(&[(8.0, 14.0), (8.0, 8.0), (16.0, 8.0), (16.0, 14.0)]);
+            pen.line(&[(7.0, 19.5), (7.0, 22.0)]);
+            pen.line(&[(17.0, 19.5), (17.0, 22.0)]);
+        }
+        Icon::Gauge => {
+            pen.arc(12.0, 15.0, 9.0, PI, TAU);
+            pen.line(&[(3.0, 15.0), (21.0, 15.0)]);
+            for k in 1..4 {
+                let t = PI + PI * k as f32 / 4.0;
+                pen.faded(0.6).line(&[
+                    (12.0 + 6.8 * t.cos(), 15.0 + 6.8 * t.sin()),
+                    (12.0 + 8.2 * t.cos(), 15.0 + 8.2 * t.sin()),
+                ]);
+            }
+            let t = PI * (1.3 + 0.35 * h + 0.3 * pulse);
+            pen.line(&[(12.0, 15.0), (12.0 + 6.5 * t.cos(), 15.0 + 6.5 * t.sin())]);
+            pen.dot(12.0, 15.0, 1.6);
+        }
+        Icon::Steps => {
+            for k in 0..3 {
+                let y = 5.5 + 6.5 * k as f32;
+                let x = 4.0 + if k == 1 { 3.0 } else { 0.0 };
+                let shift = if (k as f32) < (a.click * 3.0) && a.click < 1.0 {
+                    1.5
+                } else {
+                    0.0
+                };
+                let p = pen.moved(shift + 0.6 * h * k as f32, 0.0);
+                p.rect_fill(x, y - 2.2, 20.0, y + 2.2, 0.2 + 0.25 * a.selected);
+                p.rect(x, y - 2.2, 20.0, y + 2.2);
+            }
         }
     }
 }

@@ -1,0 +1,8 @@
+# Button light: the LED on pin 2 lights up while the button is pressed.
+# Wire the button between pin 4 and GND.
+if 4 low
+  on 2
+else
+  off 2
+end
+wait 20

@@ -1,0 +1,4 @@
+# Breathing light: the LED on pin 2 fades in and out.
+pwm 2 100 1200
+pwm 2 0 1200
+wait 400
