@@ -97,6 +97,22 @@ pub enum Icon {
     PushButton,
     Gauge,
     Steps,
+    // 2D drawing
+    Pencil,
+    Eraser,
+    Bucket,
+    LineTool,
+    ArcTool,
+    BoxTool,
+    CircleTool,
+    Polyline,
+    Eyedropper,
+    Onion,
+    Keyframe,
+    Interpolate,
+    Layers,
+    PrevKey,
+    NextKey,
 }
 
 /// Animation state handed to an icon: all values run from 0 to 1.
@@ -1609,6 +1625,160 @@ fn draw(pen: Pen, icon: Icon, a: Anim) {
                 p.rect_fill(x, y - 2.2, 20.0, y + 2.2, 0.2 + 0.25 * a.selected);
                 p.rect(x, y - 2.2, 20.0, y + 2.2);
             }
+        }
+        Icon::Pencil => {
+            let p = pen
+                .rotated(0.78 - 0.12 * h, 12.0, 12.0)
+                .moved(0.0, -1.5 * pulse);
+            let body = [(9.6, 3.0), (14.4, 3.0), (14.4, 16.0), (9.6, 16.0)];
+            p.fill(&body, 0.22 + 0.3 * a.selected);
+            p.closed(&body);
+            p.line(&[(9.6, 6.0), (14.4, 6.0)]);
+            p.fill(&[(9.6, 16.0), (14.4, 16.0), (12.0, 21.0)], 0.15);
+            p.line(&[(9.6, 16.0), (12.0, 21.0), (14.4, 16.0)]);
+            p.dot(12.0, 20.0, 0.9);
+        }
+        Icon::Eraser => {
+            let p = pen
+                .rotated(-0.6 + 0.1 * h, 12.0, 12.0)
+                .moved(1.5 * pulse, 0.0);
+            let body = [(5.0, 8.5), (19.0, 8.5), (19.0, 15.5), (5.0, 15.5)];
+            p.fill(&body, 0.2);
+            p.closed(&body);
+            p.rect_fill(5.0, 8.5, 10.5, 15.5, 0.35 + 0.3 * a.selected);
+            p.line(&[(10.5, 8.5), (10.5, 15.5)]);
+            pen.faded(0.5).line(&[(4.0, 20.5), (20.0, 20.5)]);
+        }
+        Icon::Bucket => {
+            let p = pen.rotated(-0.35 - 0.2 * pulse - 0.1 * h, 11.0, 12.0);
+            let body = [(5.0, 8.0), (16.0, 8.0), (15.0, 19.0), (6.0, 19.0)];
+            p.fill(&body, 0.2);
+            p.closed(&body);
+            p.arc(10.5, 8.0, 5.5, PI, TAU);
+            let fill = 0.35 + 0.4 * a.selected;
+            p.fill(&[(5.0, 8.0), (16.0, 8.0), (15.7, 11.0), (5.3, 11.0)], fill);
+            let drop = 1.0 + 3.0 * pulse;
+            pen.dot(19.0, 14.0 + drop, 1.8);
+        }
+        Icon::LineTool => {
+            pen.line(&[(5.0, 19.0), (19.0, 5.0)]);
+            let r = 1.8 + 0.5 * h;
+            pen.dot(5.0, 19.0, r);
+            pen.dot(19.0, 5.0, r);
+        }
+        Icon::ArcTool => {
+            let lift = 2.0 * h + 2.0 * pulse;
+            pen.line(&[
+                (4.0, 18.0),
+                (8.0, 8.0 - lift),
+                (16.0, 8.0 - lift),
+                (20.0, 18.0),
+            ]);
+            pen.faded(0.3).line(&[(4.0, 18.0), (20.0, 18.0)]);
+            pen.dot(4.0, 18.0, 1.6);
+            pen.dot(20.0, 18.0, 1.6);
+        }
+        Icon::BoxTool => {
+            let g = 0.8 * h + pulse;
+            pen.rect_fill(
+                5.0 - g,
+                6.0 - g,
+                19.0 + g,
+                18.0 + g,
+                0.15 + 0.25 * a.selected,
+            );
+            pen.rect(5.0 - g, 6.0 - g, 19.0 + g, 18.0 + g);
+        }
+        Icon::CircleTool => {
+            let r = 7.5 + 0.8 * h + pulse;
+            pen.faded(0.2 + 0.25 * a.selected)
+                .fill(&Pen::ellipse_pts(12.0, 12.0, r, r, 0.0, TAU, 28), 1.0);
+            pen.circle(12.0, 12.0, r);
+        }
+        Icon::Polyline => {
+            let pts = [(4.0, 18.0), (9.0, 7.0 - h), (14.0, 15.0), (20.0, 5.0 + h)];
+            pen.line(&pts);
+            for (x, y) in pts {
+                pen.dot(x, y, 1.5 + 0.6 * pulse);
+            }
+        }
+        Icon::Eyedropper => {
+            let p = pen.rotated(0.78, 12.0, 12.0).moved(0.0, -h);
+            p.rect_fill(10.0, 2.5, 14.0, 7.0, 0.5);
+            p.rect(10.0, 2.5, 14.0, 7.0);
+            p.line(&[(8.5, 7.0), (15.5, 7.0)]);
+            p.line(&[
+                (10.5, 7.0),
+                (10.5, 17.0),
+                (12.0, 21.0),
+                (13.5, 17.0),
+                (13.5, 7.0),
+            ]);
+            p.fill(
+                &[
+                    (10.5, 13.0),
+                    (13.5, 13.0),
+                    (13.5, 17.0),
+                    (12.0, 21.0),
+                    (10.5, 17.0),
+                ],
+                0.4 + 0.4 * pulse,
+            );
+        }
+        Icon::Onion => {
+            let spread = 3.6 + 1.2 * h + 1.5 * pulse;
+            pen.faded(0.35).circle(12.0 - spread, 12.0, 5.5);
+            pen.faded(0.35).circle(12.0 + spread, 12.0, 5.5);
+            pen.faded(0.25 + 0.3 * a.selected)
+                .fill(&Pen::ellipse_pts(12.0, 12.0, 5.5, 5.5, 0.0, TAU, 24), 1.0);
+            pen.circle(12.0, 12.0, 5.5);
+        }
+        Icon::Keyframe => {
+            let p = pen.rotated(PI * 0.25 + turn * PI * 0.5, 12.0, 12.0);
+            let d = 6.0 + 0.6 * h;
+            p.rect_fill(
+                12.0 - d,
+                12.0 - d,
+                12.0 + d,
+                12.0 + d,
+                0.3 + 0.4 * a.selected,
+            );
+            p.rect(12.0 - d, 12.0 - d, 12.0 + d, 12.0 + d);
+        }
+        Icon::Interpolate => {
+            let p = pen.rotated(PI * 0.25, 5.0, 12.0);
+            p.rect_fill(2.5, 9.5, 7.5, 14.5, 0.5);
+            p.rect(2.5, 9.5, 7.5, 14.5);
+            let q = pen.rotated(PI * 0.25, 19.0, 12.0);
+            q.rect_fill(16.5, 9.5, 21.5, 14.5, 0.5);
+            q.rect(16.5, 9.5, 21.5, 14.5);
+            for k in 0..3 {
+                let x = 9.5 + 2.5 * k as f32;
+                let lit = h > 0.3 || (a.click < 1.0 && (k as f32) < a.click * 3.0);
+                pen.faded(if lit { 0.95 } else { 0.45 }).dot(x, 12.0, 1.1);
+            }
+        }
+        Icon::Layers => {
+            let gap = 3.6 + 1.2 * h + pulse;
+            for k in 0..3 {
+                let y = 12.0 + (k as f32 - 1.0) * gap;
+                let pts = [(12.0, y - 4.0), (20.0, y), (12.0, y + 4.0), (4.0, y)];
+                let p = pen.faded(if k == 0 { 1.0 } else { 0.55 + 0.2 * k as f32 });
+                p.fill(&pts, if k == 0 { 0.3 + 0.3 * a.selected } else { 0.12 });
+                p.closed(&pts);
+            }
+        }
+        Icon::PrevKey | Icon::NextKey => {
+            let flip = matches!(icon, Icon::PrevKey);
+            let m = |x: f32| if flip { 24.0 - x } else { x };
+            let push = (0.8 * h + 1.5 * pulse) * if flip { -1.0 } else { 1.0 };
+            let p = pen.moved(push, 0.0);
+            let tri = [(m(5.0), 6.0), (m(5.0), 18.0), (m(13.0), 12.0)];
+            p.fill(&tri, 0.35);
+            p.closed(&tri);
+            let k = pen.rotated(PI * 0.25, m(17.0), 12.0).moved(push, 0.0);
+            k.rect_fill(m(17.0) - 3.0, 9.0, m(17.0) + 3.0, 15.0, 0.5);
+            k.rect(m(17.0) - 3.0, 9.0, m(17.0) + 3.0, 15.0);
         }
     }
 }

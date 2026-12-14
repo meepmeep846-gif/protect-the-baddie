@@ -14,6 +14,7 @@ use crate::render::{FrameDesc, MeshGpuData, ObjectDraw, Overlay, Renderer};
 use crate::scene::{Object, Scene, Transform};
 use crate::sculpt::{Brush, BrushSettings, GrabState, SculptSession};
 
+mod draw2d;
 mod esp_ui;
 mod glass;
 mod sculpt_ui;
@@ -22,6 +23,8 @@ use glass::Icon;
 
 const APP_KEY: &str = "polyforge-state";
 const ESP_KEY: &str = "polyforge-esp32";
+const DRAW_KEY: &str = "polyforge-drawing";
+const DRAW_SETTINGS_KEY: &str = "polyforge-2d";
 const AXIS_COLORS: [Color32; 3] = [
     Color32::from_rgb(232, 64, 80),
     Color32::from_rgb(120, 200, 40),
@@ -324,6 +327,9 @@ struct SavedState {
     /// The mode the app was in, so a restart (e.g. after an update) continues where you were.
     #[serde(default)]
     mode: Option<Mode>,
+    /// The 2D workspace was open.
+    #[serde(default)]
+    two_d: bool,
 }
 
 /// Scenes with more vertices than this are autosaved only through `store` on the web.
@@ -335,6 +341,9 @@ struct ProjectFile {
     version: u32,
     scene: Scene,
     camera: Camera,
+    /// The 2D drawing and animation.
+    #[serde(default)]
+    drawing: Option<crate::draw::Drawing>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -524,6 +533,11 @@ pub struct PolyforgeApp {
     toolbar_rect: Rect,
     /// The ESP32 window: control and program a board over Wi-Fi.
     esp: esp_ui::EspPanel,
+    /// The 2D drawing workspace is shown instead of the 3D one.
+    two_d: bool,
+    studio: draw2d::Studio,
+    /// The drawing's edit count when it was last saved.
+    drawing_saved: Option<u64>,
 }
 
 /// Memory the undo history may use before old steps are dropped.
@@ -697,6 +711,9 @@ impl PolyforgeApp {
             orbit_moved_at: (0.0, 0),
             toolbar_rect: Rect::NOTHING,
             esp: esp_ui::EspPanel::new(Default::default()),
+            two_d: false,
+            studio: draw2d::Studio::new(Default::default(), Default::default()),
+            drawing_saved: None,
         };
         if let Some(storage) = cc.storage {
             if let Some(esp) = eframe::get_value::<esp_ui::EspSaved>(storage, ESP_KEY) {
@@ -704,7 +721,13 @@ impl PolyforgeApp {
                 app.esp = esp_ui::EspPanel::new(esp);
                 app.esp.open = open;
             }
+            let set = eframe::get_value::<draw2d::Settings>(storage, DRAW_SETTINGS_KEY)
+                .unwrap_or_default();
+            let drawing =
+                eframe::get_value::<crate::draw::Drawing>(storage, DRAW_KEY).unwrap_or_default();
+            app.studio = draw2d::Studio::new(drawing, set);
             if let Some(saved) = eframe::get_value::<SavedState>(storage, APP_KEY) {
+                app.two_d = saved.two_d;
                 app.scene = saved.scene;
                 app.camera = saved.camera;
                 app.settings = saved.settings;
@@ -725,6 +748,10 @@ impl PolyforgeApp {
         }
         if crate::store::SEPARATE_SCENE_STORE && app.accept_stored_after.is_some() {
             crate::store::load_scene(app.scene_inbox.clone(), &cc.egui_ctx);
+        }
+        if crate::store::SEPARATE_SCENE_STORE {
+            app.studio.waiting_for_store = true;
+            crate::store::load_drawing(app.studio.inbox.clone(), &cc.egui_ctx);
         }
         if let Some(gl) = cc.gl.as_ref() {
             *app.renderer.lock().unwrap() = Some(Renderer::new(gl));
@@ -1407,6 +1434,7 @@ impl PolyforgeApp {
             version: 1,
             scene: self.scene.clone(),
             camera: self.camera.clone(),
+            drawing: Some(self.studio.d.clone()),
         };
         match serde_json::to_vec(&file) {
             Ok(bytes) => {
@@ -1475,6 +1503,9 @@ impl PolyforgeApp {
                         self.push_undo();
                         self.scene = p.scene;
                         self.camera = p.camera;
+                        if let Some(d) = p.drawing {
+                            self.studio.load(d);
+                        }
                         self.mode = Mode::Object;
                         self.edit_sel.clear();
                         self.status = format!("Opened {name}");
@@ -2361,6 +2392,8 @@ impl PolyforgeApp {
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = EVec2::new(6.0, 6.0);
+            self.workspace_switch(ui);
+            ui.add_space(4.0);
             let modes = [Mode::Object, Mode::Edit, Mode::Sculpt];
             let current = modes.iter().position(|&m| m == self.mode).unwrap_or(0);
             if let Some(k) = glass::segmented(
@@ -3891,6 +3924,15 @@ impl PolyforgeApp {
             ui.label("• Mask brush: paint areas dark to protect them from the other brushes (Sculpt → Clear / Invert mask)");
             ui.label("• Snake Hook brush: pull horns, tentacles and spikes out of the surface");
             ui.separator();
+            ui.heading("2D drawing and animation (2D at the top left)");
+            ui.label("• The Apple Pencil draws with pressure; a finger draws until you have used the pencil");
+            ui.label("• Two fingers: move and zoom · two-finger tap: undo · three-finger tap: redo");
+            ui.label("• Fill: tap inside closed lines (“Close gaps” bridges small openings); tap a fill to recolor it");
+            ui.label("• Timeline: tap a frame, “Key” copies the drawing to a new keyframe, drag ◆ to move keyframes");
+            ui.label("• “Inbetween” makes the frames between two keyframes; Onion shows the keyframes around");
+            ui.label("• Keys: D draw · E erase · F fill · L line · B select · G move · R rotate · S scale");
+            ui.label("  Space play · ←/→ frame · ↑/↓ keyframe · I keyframe · X delete · Ctrl+D duplicate");
+            ui.separator();
             ui.heading("Keyboard / mouse");
             ui.label("Left-drag empty space: orbit · Right/middle-drag: pan · Wheel: zoom");
             ui.label("Tab: Object/Edit mode · 1/2/3: vertex/edge/face");
@@ -4709,7 +4751,7 @@ impl PolyforgeApp {
             self.update_saved = false;
             return;
         }
-        if self.stroke.is_some() || self.drag.is_some() {
+        if self.stroke.is_some() || self.drag.is_some() || self.studio.busy() {
             return;
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -4725,6 +4767,133 @@ impl PolyforgeApp {
     }
 }
 
+impl PolyforgeApp {
+    /// The 3D / 2D switch at the start of the header.
+    fn workspace_switch(&mut self, ui: &mut egui::Ui) {
+        if let Some(k) = glass::segmented(
+            ui,
+            egui::Id::unique("workspace_switch"),
+            &[(Icon::Cube, "3D"), (Icon::Pencil, "2D")],
+            usize::from(self.two_d),
+        ) {
+            let two_d = k == 1;
+            if two_d != self.two_d {
+                self.two_d = two_d;
+                if two_d && self.mode == Mode::Sculpt {
+                    self.end_stroke();
+                }
+                self.edit_counter += 1;
+            }
+        }
+    }
+
+    /// The whole screen while the 2D workspace is open.
+    fn ui_2d(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.studio.tick(ctx);
+        self.studio.keys(ctx);
+        egui::Panel::top("header").show(ui, |ui| {
+            ui.add_space(2.0);
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.label(
+                    egui::RichText::new("◆ Polyforge")
+                        .strong()
+                        .color(Color32::from_rgb(255, 160, 60)),
+                );
+                ui.menu_button("File", |ui| {
+                    if ui.button("New drawing").clicked() {
+                        self.studio.new_drawing();
+                        ui.close();
+                    }
+                    if ui.button("Open project…").clicked() {
+                        io::open_file(&self.inbox, &["json"], ui.ctx());
+                        ui.close();
+                    }
+                    if ui.button("Save project").clicked() {
+                        self.save_project();
+                        ui.close();
+                    }
+                    ui.separator();
+                    self.studio.export_menu(ui);
+                });
+                ui.menu_button("Edit", |ui| self.studio.edit_menu(ui));
+                ui.menu_button("View", |ui| {
+                    if ui.button("Fit to screen").clicked() {
+                        self.studio.fit_view();
+                        ui.close();
+                    }
+                    ui.checkbox(&mut self.studio.d.onion, "Onion skin");
+                    ui.checkbox(&mut self.studio.set.show_panel, "Side panel");
+                    ui.separator();
+                    ui.label("Interface size");
+                    ui.add(
+                        egui::Slider::new(&mut self.settings.ui_scale, 0.75..=1.6).step_by(0.05),
+                    );
+                });
+                ui.menu_button("Help", |ui| {
+                    if ui.button("Touch & keyboard controls").clicked() {
+                        self.show_help = true;
+                        ui.close();
+                    }
+                    if ui.button("About").clicked() {
+                        self.show_about = true;
+                        ui.close();
+                    }
+                });
+            });
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = EVec2::new(6.0, 6.0);
+                self.workspace_switch(ui);
+                ui.add_space(4.0);
+                self.studio.header_row(ui);
+                if glass::chip(ui, Some(Icon::Chip), "ESP32", self.esp.open)
+                    .on_hover_text("Control and program an ESP32 board over Wi-Fi")
+                    .clicked()
+                {
+                    self.esp.open = !self.esp.open;
+                }
+            });
+            ui.add_space(2.0);
+        });
+        egui::Panel::bottom("status").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(&self.studio.status);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let d = &self.studio.d;
+                    ui.weak(format!(
+                        "{} × {} · {} layers · frame {} of {}–{}",
+                        d.width,
+                        d.height,
+                        d.layers.len(),
+                        d.frame,
+                        d.start,
+                        d.end
+                    ));
+                });
+            });
+        });
+        egui::Panel::bottom("timeline")
+            .resizable(true)
+            .default_size(150.0)
+            .size_range(90.0..=420.0)
+            .show(ui, |ui| self.studio.timeline(ui));
+        if self.studio.set.show_panel {
+            egui::Panel::right("props2d")
+                .resizable(true)
+                .default_size(290.0)
+                .show(ui, |ui| self.studio.side_panel(ui));
+        }
+        let mut canvas = Rect::NOTHING;
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            canvas = self.studio.canvas(ui);
+        });
+        self.studio.toolbar(ctx, canvas);
+        self.help_windows(ctx);
+        self.esp.tick(ctx);
+        self.esp.window(ctx);
+    }
+}
+
 impl eframe::App for PolyforgeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -4737,6 +4906,11 @@ impl eframe::App for PolyforgeApp {
         self.step_orbit_glide(&ctx);
         self.handle_incoming_files(&ctx);
         self.take_stored_scene();
+        self.studio.take_stored();
+        if self.two_d {
+            self.ui_2d(ui, &ctx);
+            return;
+        }
         self.handle_keys(&ctx);
 
         egui::Panel::top("header").show(ui, |ui| {
@@ -4783,12 +4957,29 @@ impl eframe::App for PolyforgeApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         // Writing a big sculpt takes a moment: never in the middle of sculpting, and only when
         // something changed.
-        if self.stroke.is_some() || self.frame_time < self.busy_until {
+        if self.stroke.is_some() || self.frame_time < self.busy_until || self.studio.busy() {
             return;
         }
-        let light =
-            serde_json::to_string(&(&self.camera, &self.settings, &self.brush, &self.esp.saved))
-                .unwrap_or_default();
+        // Never overwrite the stored drawing before it has been read back.
+        if self.drawing_saved != Some(self.studio.edits) && !self.studio.waiting_for_store {
+            if crate::store::SEPARATE_SCENE_STORE {
+                if let Ok(bytes) = serde_json::to_vec(&self.studio.d) {
+                    crate::store::save_drawing(crate::store::now_ms(), bytes);
+                }
+            } else {
+                eframe::set_value(storage, DRAW_KEY, &self.studio.d);
+            }
+            self.drawing_saved = Some(self.studio.edits);
+        }
+        eframe::set_value(storage, DRAW_SETTINGS_KEY, &self.studio.set);
+        let light = serde_json::to_string(&(
+            &self.camera,
+            &self.settings,
+            &self.brush,
+            &self.esp.saved,
+            self.two_d,
+        ))
+        .unwrap_or_default();
         let key = (self.edit_counter, light);
         if self.last_saved.as_ref() == Some(&key) {
             return;
@@ -4818,6 +5009,7 @@ impl eframe::App for PolyforgeApp {
             saved_at,
             scene_elsewhere: elsewhere,
             mode: Some(self.mode),
+            two_d: self.two_d,
         };
         eframe::set_value(storage, APP_KEY, &state);
         eframe::set_value(storage, ESP_KEY, &self.esp.saved);

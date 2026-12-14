@@ -2,6 +2,7 @@
 
 mod app;
 mod camera;
+mod draw;
 mod esp;
 mod io;
 mod mesh;

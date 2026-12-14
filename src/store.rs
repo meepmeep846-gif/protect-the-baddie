@@ -37,7 +37,6 @@ mod imp {
 
     const DB: &str = "polyforge";
     const STORE: &str = "autosave";
-    const KEY: &str = "scene";
 
     thread_local! {
         static DB_CONN: RefCell<Option<web_sys::IdbDatabase>> = const { RefCell::new(None) };
@@ -93,14 +92,14 @@ mod imp {
         Ok(db)
     }
 
-    async fn put(saved_at: f64, bytes: Vec<u8>) -> Result<(), JsValue> {
+    async fn put(key: &str, saved_at: f64, bytes: Vec<u8>) -> Result<(), JsValue> {
         let db = db().await?;
         let tx = db.transaction_with_str_and_mode(STORE, web_sys::IdbTransactionMode::Readwrite)?;
         let store = tx.object_store(STORE)?;
         let record = js_sys::Array::new();
         record.push(&JsValue::from_f64(saved_at));
         record.push(&js_sys::Uint8Array::from(bytes.as_slice()));
-        wait(&store.put_with_key(&record, &JsValue::from_str(KEY))?).await?;
+        wait(&store.put_with_key(&record, &JsValue::from_str(key))?).await?;
         // Wait until the data is really on disk, so a reload right after this cannot lose it.
         let done = js_sys::Promise::new(&mut |resolve, reject| {
             tx.set_oncomplete(Some(&resolve));
@@ -111,11 +110,11 @@ mod imp {
         Ok(())
     }
 
-    async fn get() -> Result<Option<(f64, Vec<u8>)>, JsValue> {
+    async fn get(key: &str) -> Result<Option<(f64, Vec<u8>)>, JsValue> {
         let db = db().await?;
         let tx = db.transaction_with_str(STORE)?;
         let store = tx.object_store(STORE)?;
-        let v = wait(&store.get(&JsValue::from_str(KEY))?).await?;
+        let v = wait(&store.get(&JsValue::from_str(key))?).await?;
         if v.is_undefined() || v.is_null() {
             return Ok(None);
         }
@@ -133,19 +132,19 @@ mod imp {
         PENDING.with(|p| p.get())
     }
 
-    pub fn save_scene(saved_at: f64, bytes: Vec<u8>) {
+    pub fn save(key: &'static str, saved_at: f64, bytes: Vec<u8>) {
         PENDING.with(|p| p.set(p.get() + 1));
         wasm_bindgen_futures::spawn_local(async move {
-            if let Err(e) = put(saved_at, bytes).await {
+            if let Err(e) = put(key, saved_at, bytes).await {
                 log::warn!("Autosave to IndexedDB failed: {e:?}");
             }
             PENDING.with(|p| p.set(p.get().saturating_sub(1)));
         });
     }
 
-    pub fn load_scene(inbox: SceneInbox, ctx: egui::Context) {
+    pub fn load(key: &'static str, inbox: SceneInbox, ctx: egui::Context) {
         wasm_bindgen_futures::spawn_local(async move {
-            match get().await {
+            match get(key).await {
                 Ok(Some(v)) => {
                     *inbox.borrow_mut() = Some(v);
                     ctx.request_repaint();
@@ -168,16 +167,21 @@ mod imp {
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
     use super::SceneInbox;
-    pub fn save_scene(_saved_at: f64, _bytes: Vec<u8>) {}
+    pub fn save(_key: &'static str, _saved_at: f64, _bytes: Vec<u8>) {}
     pub fn pending_saves() -> usize {
         0
     }
-    pub fn load_scene(_inbox: SceneInbox, _ctx: egui::Context) {}
+    pub fn load(_key: &'static str, _inbox: SceneInbox, _ctx: egui::Context) {}
 }
 
 /// Stores the scene (JSON bytes) in the background (web only).
 pub fn save_scene(saved_at: f64, bytes: Vec<u8>) {
-    imp::save_scene(saved_at, bytes)
+    imp::save("scene", saved_at, bytes)
+}
+
+/// Stores the 2D drawing (JSON bytes) in the background (web only).
+pub fn save_drawing(saved_at: f64, bytes: Vec<u8>) {
+    imp::save("drawing", saved_at, bytes)
 }
 
 /// How many background saves have not finished writing yet (web only).
@@ -187,5 +191,10 @@ pub fn pending_saves() -> usize {
 
 /// Starts reading the stored scene; it arrives in `inbox` (web only).
 pub fn load_scene(inbox: SceneInbox, ctx: &egui::Context) {
-    imp::load_scene(inbox, ctx.clone())
+    imp::load("scene", inbox, ctx.clone())
+}
+
+/// Starts reading the stored 2D drawing; it arrives in `inbox` (web only).
+pub fn load_drawing(inbox: SceneInbox, ctx: &egui::Context) {
+    imp::load("drawing", inbox, ctx.clone())
 }
