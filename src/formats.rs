@@ -6,11 +6,13 @@
 
 use crate::mesh::Mesh;
 use crate::scene::{Material, Scene, Transform};
-use glam::{Mat4, Quat, Vec3};
+use crate::texture::Image;
+use glam::{Mat4, Quat, Vec2, Vec3};
 use serde_json::{json, Value};
 
-/// An object read from a file: name, mesh (in object space), transform, material.
-pub type Imported = (String, Mesh, Transform, Option<Material>);
+/// An object read from a file: name, mesh (in object space), transform, material, and the
+/// material's color image if the file has one.
+pub type Imported = (String, Mesh, Transform, Option<Material>, Option<Image>);
 
 // ----------------------------------------------------------------------
 // STL
@@ -133,6 +135,9 @@ pub fn write_glb(scene: &Scene, only_selected: bool) -> Vec<u8> {
     })];
     let mut children = Vec::new();
     let mut node_of: std::collections::HashMap<u64, usize> = Default::default();
+    let mut images = Vec::new();
+    let mut textures = Vec::new();
+    let mut texture_of: std::collections::HashMap<u64, usize> = Default::default();
     let mut add_view = |bin: &mut Vec<u8>, data: &[u8], target: u32| {
         pad4(bin, 0);
         let offset = bin.len();
@@ -153,20 +158,30 @@ pub fn write_glb(scene: &Scene, only_selected: bool) -> Vec<u8> {
         }
         let mut pos: Vec<Vec3> = Vec::new();
         let mut nor: Vec<Vec3> = Vec::new();
+        let mut uv: Vec<[f32; 2]> = Vec::new();
         let mut idx: Vec<u32> = Vec::new();
-        if o.smooth {
+        let has_uv = mesh.has_uvs();
+        if o.smooth && !has_uv {
             pos = mesh.positions.clone();
             nor = mesh.vertex_normals();
             for t in &tris {
                 idx.extend_from_slice(&t.v);
             }
         } else {
+            // One vertex per triangle corner: flat normals and UVs live per corner.
+            let vn = o.smooth.then(|| mesh.vertex_normals());
             for t in &tris {
-                let n = mesh.face_normal(t.face as usize).normalize_or_zero();
+                let f = t.face as usize;
+                let n = mesh.face_normal(f).normalize_or_zero();
                 for &i in &t.v {
                     idx.push(pos.len() as u32);
                     pos.push(mesh.positions[i as usize]);
-                    nor.push(n);
+                    nor.push(vn.as_ref().map_or(n, |v| v[i as usize]));
+                    if has_uv {
+                        let c = mesh.faces[f].iter().position(|&x| x == i).unwrap_or(0);
+                        let u = mesh.corner_uv(f, c);
+                        uv.push([u.x, 1.0 - u.y]);
+                    }
                 }
             }
         }
@@ -189,20 +204,47 @@ pub fn write_glb(scene: &Scene, only_selected: bool) -> Vec<u8> {
         accessors.push(json!({
             "bufferView": iv, "componentType": 5125, "count": idx.len(), "type": "SCALAR",
         }));
+        let mut attributes = json!({"POSITION": a0, "NORMAL": a0 + 1});
+        if has_uv {
+            let flat_uv: Vec<f32> = uv.iter().flatten().copied().collect();
+            let tv = add_view(&mut bin, bytemuck::cast_slice(&flat_uv), 34962);
+            accessors.push(json!({
+                "bufferView": tv, "componentType": 5126, "count": uv.len(), "type": "VEC2",
+            }));
+            attributes["TEXCOORD_0"] = json!(accessors.len() - 1);
+        }
         let c = o.material.color;
+        let mut pbr = json!({
+            "baseColorFactor": [c[0], c[1], c[2], 1.0],
+            "metallicFactor": o.material.metallic,
+            "roughnessFactor": o.material.roughness,
+        });
+        if let Some(tex) = scene.texture(o.material.texture) {
+            let ti = match texture_of.get(&tex.id) {
+                Some(&ti) => ti,
+                None => {
+                    let png = tex.image.png();
+                    let v = add_view(&mut bin, &png, 0);
+                    images
+                        .push(json!({"name": tex.name, "bufferView": v, "mimeType": "image/png"}));
+                    textures.push(json!({"sampler": 0, "source": images.len() - 1}));
+                    texture_of.insert(tex.id, textures.len() - 1);
+                    textures.len() - 1
+                }
+            };
+            // The texture replaces the color in the app, so the factor must not tint it.
+            pbr["baseColorFactor"] = json!([1.0, 1.0, 1.0, 1.0]);
+            pbr["baseColorTexture"] = json!({"index": ti});
+        }
         materials.push(json!({
             "name": format!("{} material", o.name),
-            "pbrMetallicRoughness": {
-                "baseColorFactor": [c[0], c[1], c[2], 1.0],
-                "metallicFactor": o.material.metallic,
-                "roughnessFactor": o.material.roughness,
-            },
+            "pbrMetallicRoughness": pbr,
             "doubleSided": false,
         }));
         meshes.push(json!({
             "name": o.name,
             "primitives": [{
-                "attributes": {"POSITION": a0, "NORMAL": a0 + 1},
+                "attributes": attributes,
                 "indices": a0 + 2,
                 "material": materials.len() - 1,
             }],
@@ -269,7 +311,7 @@ pub fn write_glb(scene: &Scene, only_selected: bool) -> Vec<u8> {
             }
         }
     }
-    // Animation buffer views carry no target.
+    // Animation and image buffer views carry no target.
     for v in views.iter_mut() {
         if v["target"] == json!(0) {
             v.as_object_mut().unwrap().remove("target");
@@ -288,6 +330,13 @@ pub fn write_glb(scene: &Scene, only_selected: bool) -> Vec<u8> {
         "buffers": [{"byteLength": bin.len()}],
     });
     let mut doc = doc;
+    if !images.is_empty() {
+        doc["images"] = json!(images);
+        doc["textures"] = json!(textures);
+        doc["samplers"] = json!([{
+            "magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497,
+        }]);
+    }
     if !channels.is_empty() {
         doc["animations"] =
             json!([{"name": "Animation", "channels": channels, "samplers": samplers}]);
@@ -423,7 +472,7 @@ pub fn write_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 // ----------------------------------------------------------------------
 // glTF import
 
-fn base64_decode(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() * 3 / 4);
     let mut acc = 0u32;
     let mut bits = 0;
@@ -560,10 +609,36 @@ impl Doc {
         Ok(out)
     }
 
-    fn mesh(&self, idx: usize) -> Result<(Mesh, Option<Material>), String> {
+    /// The bytes of a buffer view.
+    fn view_bytes(&self, idx: usize) -> Option<&[u8]> {
+        let view = &self.json["bufferViews"][idx];
+        let buf = self
+            .buffers
+            .get(view["buffer"].as_u64().unwrap_or(0) as usize)?;
+        let off = view["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let len = view["byteLength"].as_u64()? as usize;
+        buf.get(off..off.checked_add(len)?)
+    }
+
+    /// Decodes the image a texture index points at (embedded in the GLB or as a data: URI).
+    fn texture_image(&self, tex: usize) -> Option<Image> {
+        let src = self.json["textures"][tex]["source"].as_u64()? as usize;
+        let img = &self.json["images"][src];
+        if let Some(v) = img["bufferView"].as_u64() {
+            return Image::decode(self.view_bytes(v as usize)?);
+        }
+        let uri = img["uri"].as_str()?;
+        let data = uri.strip_prefix("data:")?.split_once(',')?.1;
+        Image::decode(&base64_decode(data)?)
+    }
+
+    fn mesh(&self, idx: usize) -> Result<(Mesh, Option<Material>, Option<Image>), String> {
         let m = &self.json["meshes"][idx];
         let mut mesh = Mesh::default();
+        let mut uvs: Vec<Vec<Vec2>> = Vec::new();
+        let mut any_uv = false;
         let mut material = None;
+        let mut image = None;
         for p in m["primitives"].as_array().cloned().unwrap_or_default() {
             if p["mode"].as_u64().unwrap_or(4) != 4 {
                 continue;
@@ -572,6 +647,24 @@ impl Doc {
                 continue;
             };
             let pos = self.accessor(pa as usize)?;
+            // glTF puts v = 0 at the top of the image; the app (like Blender) at the bottom.
+            let tc: Option<Vec<Vec2>> = match p["attributes"]["TEXCOORD_0"].as_u64() {
+                Some(t) => {
+                    let rows = self.accessor(t as usize)?;
+                    let norm = match self.json["accessors"][t as usize]["componentType"].as_u64() {
+                        Some(5121) => 255.0,
+                        Some(5123) => 65535.0,
+                        _ => 1.0,
+                    };
+                    Some(
+                        rows.iter()
+                            .map(|r| Vec2::new((r[0] / norm) as f32, 1.0 - (r[1] / norm) as f32))
+                            .collect(),
+                    )
+                }
+                None => None,
+            };
+            any_uv |= tc.is_some();
             let base = mesh.positions.len() as u32;
             mesh.positions.extend(
                 pos.iter()
@@ -588,6 +681,15 @@ impl Doc {
             for t in idx.chunks_exact(3) {
                 if t.iter().all(|&i| (i as usize) < pos.len()) {
                     mesh.faces.push(vec![base + t[0], base + t[1], base + t[2]]);
+                    uvs.push(
+                        t.iter()
+                            .map(|&i| {
+                                tc.as_ref()
+                                    .and_then(|c| c.get(i as usize).copied())
+                                    .unwrap_or(Vec2::ZERO)
+                            })
+                            .collect(),
+                    );
                 }
             }
             if material.is_none() {
@@ -599,13 +701,20 @@ impl Doc {
                         color: [f(&c[0], 1.0), f(&c[1], 1.0), f(&c[2], 1.0)],
                         metallic: f(&pbr["metallicFactor"], 1.0),
                         roughness: f(&pbr["roughnessFactor"], 1.0),
+                        texture: None,
                     });
+                    if let Some(t) = pbr["baseColorTexture"]["index"].as_u64() {
+                        image = self.texture_image(t as usize);
+                    }
                 }
             }
         }
+        if any_uv {
+            mesh.uvs = uvs;
+        }
         // Join corners that glTF splits for normals, so the mesh can be edited.
         mesh.merge_by_distance(1e-6);
-        Ok((mesh, material))
+        Ok((mesh, material, image))
     }
 }
 
@@ -685,7 +794,7 @@ pub fn read_gltf(bytes: &[u8]) -> Result<Vec<Imported>, String> {
         }
         let world = parent * node_matrix(n);
         if let Some(mi) = n["mesh"].as_u64() {
-            let (mesh, mat) = doc.mesh(mi as usize)?;
+            let (mesh, mat, img) = doc.mesh(mi as usize)?;
             if !mesh.faces.is_empty() {
                 let name = n["name"]
                     .as_str()
@@ -702,6 +811,7 @@ pub fn read_gltf(bytes: &[u8]) -> Result<Vec<Imported>, String> {
                         scale: s,
                     },
                     mat,
+                    img,
                 ));
             }
         }
@@ -755,7 +865,8 @@ mod tests {
         assert_eq!(&bytes[..4], b"glTF");
         let objs = read_gltf(&bytes).unwrap();
         assert_eq!(objs.len(), 1);
-        let (name, mesh, t, mat) = &objs[0];
+        let (name, mesh, t, mat, img) = &objs[0];
+        assert!(img.is_none() && !mesh.has_uvs());
         assert_eq!(name, "Box");
         assert_eq!(mesh.positions.len(), 8);
         let o = &s.objects[0];
@@ -766,6 +877,40 @@ mod tests {
             assert!(d.length() < 1e-4, "{d:?}");
         }
         assert!((mat.as_ref().unwrap().color[0] - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn glb_round_trip_keeps_uvs_and_texture() {
+        let mut s = scene();
+        let img =
+            crate::texture::generate(crate::texture::Pattern::Checker, 16, [1.0; 3], [0.0; 3]);
+        let tex = s.add_texture("Checker", img.clone());
+        let o = &mut s.objects[0];
+        o.mesh.uvs = o.mesh.auto_uvs();
+        o.material.texture = Some(tex);
+        let want = o.mesh.uvs.clone();
+        let objs = read_gltf(&write_glb(&s, false)).unwrap();
+        let (_, mesh, _, mat, got_img) = &objs[0];
+        assert_eq!(mesh.positions.len(), 8, "corners merge back to 8 vertices");
+        assert!(mesh.has_uvs());
+        // Faces come back as triangles: every triangle corner must keep its UV.
+        let src = &s.objects[0].mesh;
+        for (f, face) in mesh.faces.iter().enumerate() {
+            for (c, &v) in face.iter().enumerate() {
+                let p = mesh.positions[v as usize];
+                let found = src.faces.iter().enumerate().any(|(sf, sface)| {
+                    sface.iter().enumerate().any(|(sc, &sv)| {
+                        (src.positions[sv as usize] - p).length() < 1e-5
+                            && (want[sf][sc] - mesh.uvs[f][c]).length() < 1e-5
+                    })
+                });
+                assert!(found, "uv {:?} at {p:?}", mesh.uvs[f][c]);
+            }
+        }
+        let got_img = got_img.as_ref().expect("texture image");
+        assert_eq!((got_img.w, got_img.h), (img.w, img.h));
+        assert_eq!(got_img.rgba, img.rgba);
+        assert!(mat.is_some());
     }
 
     #[test]

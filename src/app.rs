@@ -13,14 +13,16 @@ use crate::csg::BoolOp;
 use crate::io::{self, Inbox};
 use crate::mesh::Mesh;
 use crate::raytrace::{RenderJob, RenderSettings};
-use crate::render::{FrameDesc, MeshGpuData, ObjectDraw, Overlay, Renderer};
+use crate::render::{FrameDesc, MeshGpuData, ObjectDraw, Overlay, Renderer, TexRef};
 use crate::scene::{CameraData, LightData, LightKind, Object, ObjectKind, Scene, Transform};
 use crate::sculpt::{Brush, BrushSettings, GrabState, SculptSession};
 
 mod draw2d;
 mod esp_ui;
 mod glass;
+mod paint_ui;
 mod sculpt_ui;
+mod uv_ui;
 
 use glass::Icon;
 
@@ -44,6 +46,8 @@ pub enum Mode {
     Object,
     Edit,
     Sculpt,
+    /// Texture Paint.
+    Paint,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -580,6 +584,9 @@ pub struct PolyforgeApp {
     playing: bool,
     /// Collection being renamed: (old name, text).
     coll_rename: Option<(String, String)>,
+    /// UV editor and texture UI state.
+    uv: uv_ui::UvState,
+    paint: paint_ui::PaintState,
     // --- Autosave bookkeeping
     edit_counter: u64,
     last_saved: Option<(u64, String)>,
@@ -652,6 +659,12 @@ fn hash_object(o: &Object) -> u64 {
         }
     }
     h = mix(h, o.mesh.faces.len() as u64);
+    for f in &o.mesh.uvs {
+        for u in f {
+            h = mix(h, u.x.to_bits() as u64 | (u.y.to_bits() as u64) << 32);
+        }
+    }
+    h = mix(h, o.mesh.uvs.len() as u64);
     h = mix(h, o.smooth as u64);
     h = mix(h, o.modifiers.mirror_x as u64);
     h = mix(h, o.modifiers.mirror_merge.to_bits() as u64);
@@ -783,6 +796,8 @@ impl PolyforgeApp {
             hier_prev: HashMap::new(),
             playing: false,
             coll_rename: None,
+            uv: Default::default(),
+            paint: Default::default(),
             edit_counter: 0,
             last_saved: None,
             scene_inbox: Default::default(),
@@ -2424,7 +2439,7 @@ impl PolyforgeApp {
             self.status = "Lights and cameras have no shape to edit or sculpt.".into();
             return;
         }
-        if self.mode == Mode::Sculpt {
+        if matches!(self.mode, Mode::Sculpt | Mode::Paint) {
             self.end_stroke();
             self.sculpt = None;
         }
@@ -2445,12 +2460,13 @@ impl PolyforgeApp {
                     "Edit Mode: tap vertices, edges or faces. Use the gizmo to move them.".into();
             }
             Mode::Sculpt => self.enter_sculpt(),
+            Mode::Paint => self.enter_paint(),
         }
     }
 
     fn delete(&mut self) {
         match self.mode {
-            Mode::Sculpt => {}
+            Mode::Sculpt | Mode::Paint => {}
             Mode::Object => {
                 if !self.scene.selected.is_empty() {
                     self.object_edit("Deleted", |s| s.delete_selected());
@@ -2472,7 +2488,7 @@ impl PolyforgeApp {
 
     fn duplicate(&mut self) {
         match self.mode {
-            Mode::Sculpt => {}
+            Mode::Sculpt | Mode::Paint => {}
             Mode::Object => {
                 if !self.scene.selected.is_empty() {
                     self.run_op(OpKind::Array {
@@ -2490,7 +2506,7 @@ impl PolyforgeApp {
 
     fn select_all(&mut self, action: i32) {
         match self.mode {
-            Mode::Sculpt => {}
+            Mode::Sculpt | Mode::Paint => {}
             Mode::Object => {
                 let all: HashSet<u64> = self
                     .scene
@@ -2561,7 +2577,7 @@ impl PolyforgeApp {
                     pts = sel;
                 }
             }
-            Mode::Object | Mode::Sculpt => {
+            Mode::Object | Mode::Sculpt | Mode::Paint => {
                 let objs: Vec<&Object> = if self.scene.selected.is_empty() {
                     self.scene.objects.iter().collect()
                 } else {
@@ -2695,7 +2711,10 @@ impl PolyforgeApp {
         if self.orbit_velocity == Vec2::ZERO {
             return;
         }
-        if self.drag.is_some() || self.mode == Mode::Sculpt || self.camera_anim.is_some() {
+        if self.drag.is_some()
+            || matches!(self.mode, Mode::Sculpt | Mode::Paint)
+            || self.camera_anim.is_some()
+        {
             if self.drag.is_none() {
                 self.orbit_velocity = Vec2::ZERO;
             }
@@ -2770,8 +2789,12 @@ impl PolyforgeApp {
             self.set_mode(Mode::Object);
         }
         self.scene.deselect_all();
-        for (oname, mesh, t, mat) in objs {
+        for (oname, mesh, t, mat, img) in objs {
             let id = self.scene.add(&oname, mesh, t);
+            let mut mat = mat;
+            if let (Some(m), Some(img)) = (mat.as_mut(), img) {
+                m.texture = Some(self.scene.add_texture(&format!("{oname} color"), img));
+            }
             if let Some(m) = mat {
                 if let Some(o) = self.scene.get_mut(id) {
                     o.material = m;
@@ -2818,14 +2841,19 @@ impl PolyforgeApp {
         }
         for (name, bytes) in files {
             let lower = name.to_lowercase();
-            if lower.ends_with(".stl") {
+            if [".png", ".jpg", ".jpeg"].iter().any(|e| lower.ends_with(e)) {
+                self.open_image(&name, &bytes);
+            } else if lower.ends_with(".stl") {
                 match crate::formats::read_stl(&bytes) {
                     Ok(mesh) => {
                         let stem = name
                             .rsplit_once('.')
                             .map_or(name.as_str(), |x| x.0)
                             .to_string();
-                        self.add_imported(&name, vec![(stem, mesh, Transform::default(), None)]);
+                        self.add_imported(
+                            &name,
+                            vec![(stem, mesh, Transform::default(), None, None)],
+                        );
                     }
                     Err(e) => self.status = format!("Could not read {name}: {e}"),
                 }
@@ -3099,7 +3127,7 @@ impl PolyforgeApp {
 
     fn handle_tap(&mut self, view: &ViewInfo, screen: Vec2, shift: bool) {
         let extend = shift || self.settings.extend;
-        if self.tool == Tool::Measure && self.mode != Mode::Sculpt {
+        if self.tool == Tool::Measure && !matches!(self.mode, Mode::Sculpt | Mode::Paint) {
             if self.measure.len() >= 2 {
                 self.measure.clear();
             }
@@ -3125,7 +3153,7 @@ impl PolyforgeApp {
             return;
         }
         match self.mode {
-            Mode::Sculpt => {}
+            Mode::Sculpt | Mode::Paint => {}
             Mode::Object => {
                 let hit = self.pick_object(view, screen);
                 match hit {
@@ -3185,7 +3213,7 @@ impl PolyforgeApp {
         let extend = shift || self.settings.extend;
         let inside = |p: Option<Vec2>| p.is_some_and(|p| rect.contains(to_pos(p)));
         match self.mode {
-            Mode::Sculpt => {}
+            Mode::Sculpt | Mode::Paint => {}
             Mode::Object => {
                 if !extend {
                     self.scene.selected.clear();
@@ -3245,7 +3273,7 @@ impl PolyforgeApp {
     fn pivot(&self) -> Option<Vec3> {
         match self.mode {
             Mode::Object => self.scene.selection_center(),
-            Mode::Sculpt => None,
+            Mode::Sculpt | Mode::Paint => None,
             Mode::Edit => {
                 let o = self.scene.active_object()?;
                 if self.edit_sel.is_empty() {
@@ -3305,7 +3333,7 @@ impl PolyforgeApp {
             return false;
         };
         let targets = match self.mode {
-            Mode::Sculpt => return false,
+            Mode::Sculpt | Mode::Paint => return false,
             Mode::Object => Targets::Objects(
                 self.scene
                     .objects
@@ -3547,6 +3575,9 @@ impl PolyforgeApp {
             if self.mode == Mode::Sculpt && self.sculpt_key(key, mods) {
                 continue;
             }
+            if self.mode == Mode::Paint && self.paint_key(key, mods) {
+                continue;
+            }
             match key {
                 Key::Z if mods.command && mods.shift => self.do_redo(),
                 Key::Z if mods.command => self.do_undo(),
@@ -3605,6 +3636,7 @@ impl PolyforgeApp {
                     depth: 0.0,
                 }),
                 Key::L if self.mode == Mode::Edit => self.select_linked(),
+                Key::U if self.mode == Mode::Edit => self.uv_unwrap(),
                 Key::M if self.mode == Mode::Edit => {
                     self.mesh_edit("Merged at center", |m, sel, _| {
                         if let Some(v) = m.merge_at_center(sel) {
@@ -3758,6 +3790,8 @@ impl PolyforgeApp {
                 ui.menu_button("Object", |ui| self.object_menu(ui));
             } else if self.mode == Mode::Sculpt {
                 ui.menu_button("Sculpt", |ui| self.sculpt_menu(ui));
+            } else if self.mode == Mode::Paint {
+                ui.menu_button("Paint", |ui| self.paint_menu(ui));
             } else {
                 ui.menu_button("Mesh", |ui| self.mesh_menu(ui));
                 ui.menu_button("Select", |ui| {
@@ -3782,6 +3816,7 @@ impl PolyforgeApp {
                         ui.close();
                     }
                 });
+                ui.menu_button("UV", |ui| self.uv_menu(ui));
             }
             ui.menu_button("View", |ui| {
                 ui.checkbox(&mut self.settings.grid, "Floor grid");
@@ -3825,7 +3860,7 @@ impl PolyforgeApp {
             ui.spacing_mut().item_spacing = EVec2::new(6.0, 6.0);
             self.workspace_switch(ui);
             ui.add_space(4.0);
-            let modes = [Mode::Object, Mode::Edit, Mode::Sculpt];
+            let modes = [Mode::Object, Mode::Edit, Mode::Sculpt, Mode::Paint];
             let current = modes.iter().position(|&m| m == self.mode).unwrap_or(0);
             if let Some(k) = glass::segmented(
                 ui,
@@ -3834,6 +3869,7 @@ impl PolyforgeApp {
                     (Icon::ObjectMode, "Object"),
                     (Icon::EditMode, "Edit"),
                     (Icon::SculptMode, "Sculpt"),
+                    (Icon::Brush, "Paint"),
                 ],
                 current,
             ) {
@@ -3871,7 +3907,7 @@ impl PolyforgeApp {
                 }
                 ui.add_space(4.0);
             }
-            if self.mode != Mode::Sculpt {
+            if !matches!(self.mode, Mode::Sculpt | Mode::Paint) {
                 if glass::chip(ui, Some(Icon::Multi), "Multi", self.settings.extend)
                     .on_hover_text("Taps add to / remove from the selection (like holding Shift)")
                     .clicked()
@@ -4449,6 +4485,7 @@ impl PolyforgeApp {
             Focus,
             DropFloor,
             Mode(Mode),
+            PaintTool(crate::paint::PaintTool),
             Extrude,
             Inset,
             Subdivide,
@@ -4477,7 +4514,36 @@ impl PolyforgeApp {
         };
         let has_sel = !self.scene.selected.is_empty();
         let mut sections: Vec<Vec<Item>> = Vec::new();
-        if self.mode == Mode::Sculpt {
+        if self.mode == Mode::Paint {
+            sections.push(
+                crate::paint::PaintTool::ALL
+                    .iter()
+                    .map(|&t| Item {
+                        selected: self.paint.tool == t,
+                        ..item(
+                            match t {
+                                crate::paint::PaintTool::Draw => Icon::Brush,
+                                crate::paint::PaintTool::Blur => Icon::Smooth,
+                                crate::paint::PaintTool::Sample => Icon::Select,
+                            },
+                            match t {
+                                crate::paint::PaintTool::Draw => "Draw",
+                                crate::paint::PaintTool::Blur => "Soften",
+                                crate::paint::PaintTool::Sample => "Sample",
+                            },
+                            t.tip(),
+                            Act::PaintTool(t),
+                        )
+                    })
+                    .collect(),
+            );
+            sections.push(vec![item(
+                Icon::ObjectMode,
+                "Object",
+                "Back to Object Mode",
+                Act::Mode(Mode::Object),
+            )]);
+        } else if self.mode == Mode::Sculpt {
             sections.push(
                 Brush::ALL
                     .iter()
@@ -4646,6 +4712,15 @@ impl PolyforgeApp {
                             "Sculpt",
                             "Sculpt Mode",
                             Act::Mode(Mode::Sculpt),
+                        )
+                    },
+                    Item {
+                        enabled: self.scene.active.is_some(),
+                        ..item(
+                            Icon::Brush,
+                            "Paint",
+                            "Texture Paint: paint colors onto the model",
+                            Act::Mode(Mode::Paint),
                         )
                     },
                 ]);
@@ -4875,6 +4950,7 @@ impl PolyforgeApp {
                 }
                 Act::Linked => self.select_linked(),
                 Act::Brush(b) => self.brush.brush = b,
+                Act::PaintTool(t) => self.paint.tool = t,
                 Act::SculptDivide => self.sculpt_subdivide(true),
             }
         }
@@ -4898,6 +4974,11 @@ impl PolyforgeApp {
                     egui::CollapsingHeader::new("Brush")
                         .default_open(true)
                         .show(ui, |ui| self.sculpt_panel(ui));
+                }
+                if self.mode == Mode::Paint {
+                    egui::CollapsingHeader::new("Paint")
+                        .default_open(true)
+                        .show(ui, |ui| self.paint_panel(ui));
                 }
                 if self.mode == Mode::Edit {
                     egui::CollapsingHeader::new("Selection")
@@ -5612,6 +5693,8 @@ impl PolyforgeApp {
                 o.material = mat;
             }
         }
+        ui.separator();
+        self.texture_section(ui, id);
     }
 
     fn last_op_panel(&mut self, ctx: &egui::Context, viewport: Rect) {
@@ -5946,6 +6029,15 @@ impl PolyforgeApp {
             ui.label("• Mask brush: paint areas dark to protect them from the other brushes (Sculpt → Clear / Invert mask)");
             ui.label("• Snake Hook brush: pull horns, tentacles and spikes out of the surface");
             ui.separator();
+            ui.heading("UVs, textures and Texture Paint");
+            ui.label("• Material → Texture: make a pattern (UV grid, checker, bricks, wood …) or open a PNG/JPEG");
+            ui.label("• Edit Mode → UV: Unwrap (U), Smart UV project, cube/cylinder/sphere or view projection");
+            ui.label("• Mark seam on selected edges (red) to choose where Unwrap cuts the surface");
+            ui.label("• UV editor: drag moves the UVs of the selected faces; pinch to zoom, two fingers to pan");
+            ui.label("• Paint mode: the pencil paints on the model, across seams; fingers navigate");
+            ui.label("• Hold “Soften” to blur or “2nd color” for the second color; Sample picks up a color");
+            ui.label("• In Paint mode the UV editor paints straight onto the image; Paint → Save texture as PNG");
+            ui.separator();
             ui.heading("2D drawing and animation (2D at the top left)");
             ui.label("• The Apple Pencil draws with pressure; a finger draws until you have used the pencil");
             ui.label("• Two fingers: move and zoom · two-finger tap: undo · three-finger tap: redo");
@@ -5968,6 +6060,7 @@ impl PolyforgeApp {
             ui.label("Ctrl+Z undo · Ctrl+Shift+Z redo · Ctrl+S save project · Esc cancel drag");
             ui.label("Sculpt: X draw · C clay · Shift+C crease · I inflate · S smooth · T flatten · P pinch · G grab · K snake hook · M mask");
             ui.label("Sculpt: [ / ] brush size · hold Shift to smooth, Ctrl to invert · drag off the model to orbit");
+            ui.label("Edit: U unwrap · Paint: D draw · S soften · E sample · X swap colors · [ / ] size");
         });
         egui::Window::new("About Polyforge").open(&mut self.show_about).show(ctx, |ui| {
             ui.label("Polyforge is a free, open-source 3D modeling app written in Rust.");
@@ -5994,6 +6087,13 @@ impl PolyforgeApp {
         if self.mode == Mode::Sculpt && self.sync_sculpt() {
             self.sculpt_viewport(ui, rect, &response, &view, nav_used);
             return;
+        }
+        if self.mode == Mode::Paint {
+            if self.sync_paint() {
+                self.sculpt_viewport(ui, rect, &response, &view, nav_used);
+                return;
+            }
+            self.set_mode(Mode::Object);
         }
 
         let (shift, ctrl, fine) =
@@ -6284,6 +6384,11 @@ impl PolyforgeApp {
                 metallic: o.material.metallic,
                 outline,
                 wire,
+                texture: self.scene.texture(o.material.texture).map(|t| TexRef {
+                    id: t.id,
+                    rev: t.rev,
+                    image: t.image.clone(),
+                }),
             });
         }
         // Drop cache entries for deleted objects.
@@ -6380,12 +6485,20 @@ impl PolyforgeApp {
                         overlay.tri(a, b, c, [1.0, 0.55, 0.12, 0.28]);
                     }
                 }
+                let seams: HashSet<(u32, u32)> = o
+                    .mesh
+                    .seams
+                    .iter()
+                    .map(|&[a, b]| (a.min(b), a.max(b)))
+                    .collect();
                 for (a, b) in o.mesh.edges() {
                     let both = sel.contains(&a) && sel.contains(&b);
-                    let col = if both {
-                        [1.0, 0.6, 0.15, 1.0]
-                    } else {
-                        [0.05, 0.05, 0.05, 0.9]
+                    let seam = seams.contains(&(a.min(b), a.max(b)));
+                    let col = match (both, seam) {
+                        (true, true) => [1.0, 0.35, 0.2, 1.0],
+                        (true, false) => [1.0, 0.6, 0.15, 1.0],
+                        (false, true) => [0.92, 0.12, 0.1, 1.0],
+                        (false, false) => [0.05, 0.05, 0.05, 0.9],
                     };
                     overlay.line(world[a as usize], world[b as usize], col);
                 }
@@ -6584,6 +6697,7 @@ impl PolyforgeApp {
         let label = match self.mode {
             Mode::Object => "Object Mode".to_string(),
             Mode::Sculpt => format!("Sculpt Mode · {}", self.brush.brush.name()),
+            Mode::Paint => format!("Texture Paint · {}", self.paint.tool.name()),
             Mode::Edit => format!(
                 "Edit Mode · {}",
                 match self.select_mode {
@@ -6915,7 +7029,7 @@ impl PolyforgeApp {
             let two_d = k == 1;
             if two_d != self.two_d {
                 self.two_d = two_d;
-                if two_d && self.mode == Mode::Sculpt {
+                if two_d && matches!(self.mode, Mode::Sculpt | Mode::Paint) {
                     self.end_stroke();
                 }
                 self.edit_counter += 1;
@@ -7049,6 +7163,7 @@ impl eframe::App for PolyforgeApp {
         }
         self.handle_keys(&ctx);
         self.step_animation(&ctx);
+        self.uv_guard();
 
         egui::Panel::top("header").show(ui, |ui| {
             ui.add_space(2.0);
@@ -7073,6 +7188,7 @@ impl eframe::App for PolyforgeApp {
         self.floating_toolbar(&ctx, viewport_rect);
         self.last_op_panel(&ctx, viewport_rect);
         self.render_window(&ctx);
+        self.uv_editor(&ctx);
         self.help_windows(&ctx);
         self.esp.tick(&ctx);
         self.esp.window(&ctx);
