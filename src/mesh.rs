@@ -12,6 +12,12 @@ pub struct Mesh {
     pub positions: Vec<Vec3>,
     /// Each face is a loop of vertex indices, counter-clockwise when seen from the outside.
     pub faces: Vec<Vec<u32>>,
+    /// Texture coordinates per face corner, parallel to `faces` (see `has_uvs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uvs: Vec<Vec<Vec2>>,
+    /// Edges marked as UV seams (where Unwrap may cut the surface).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seams: Vec<[u32; 2]>,
 }
 
 /// A triangle of a mesh, remembering the polygon it came from.
@@ -53,7 +59,11 @@ impl Mesh {
             vec![2, 3, 7, 6], // back (+Y)
             vec![3, 0, 4, 7], // left (-X)
         ];
-        Self { positions, faces }
+        Self {
+            positions,
+            faces,
+            ..Default::default()
+        }
     }
 
     /// An evenly divided all-quad sphere (a subdivided cube pushed out to a sphere): the best
@@ -94,7 +104,11 @@ impl Mesh {
                 faces.push(vec![a, a + 1, a + 1 + nx, a + nx]);
             }
         }
-        Self { positions, faces }
+        Self {
+            positions,
+            faces,
+            ..Default::default()
+        }
     }
 
     pub fn uv_sphere(radius: f32, segments: u32, rings: u32) -> Self {
@@ -132,7 +146,11 @@ impl Mesh {
         for s in 0..segments {
             faces.push(vec![ring(rings - 1, s), ring(rings - 1, s + 1), top]);
         }
-        Self { positions, faces }
+        Self {
+            positions,
+            faces,
+            ..Default::default()
+        }
     }
 
     pub fn ico_sphere(radius: f32, subdivisions: u32) -> Self {
@@ -196,7 +214,11 @@ impl Mesh {
             tris = next;
         }
         let faces = tris.into_iter().map(|t| t.to_vec()).collect();
-        Self { positions, faces }
+        Self {
+            positions,
+            faces,
+            ..Default::default()
+        }
     }
 
     pub fn cylinder(radius: f32, depth: f32, segments: u32) -> Self {
@@ -217,7 +239,11 @@ impl Mesh {
         for s in 0..segments {
             faces.push(vec![s, (s + 1) % segments, apex]);
         }
-        Self { positions, faces }
+        Self {
+            positions,
+            faces,
+            ..Default::default()
+        }
     }
 
     fn cone_like(r_bottom: f32, r_top: f32, depth: f32, segments: u32) -> Self {
@@ -238,7 +264,11 @@ impl Mesh {
             let n = (s + 1) % segments;
             faces.push(vec![s, n, n + segments, s + segments]);
         }
-        Self { positions, faces }
+        Self {
+            positions,
+            faces,
+            ..Default::default()
+        }
     }
 
     pub fn torus(major: f32, minor: f32, major_segments: u32, minor_segments: u32) -> Self {
@@ -265,7 +295,11 @@ impl Mesh {
                 ]);
             }
         }
-        Self { positions, faces }
+        Self {
+            positions,
+            faces,
+            ..Default::default()
+        }
     }
 
     /// A sphere stretched along Z into a pill shape.
@@ -305,7 +339,11 @@ impl Mesh {
             let j = (i + 1) % n;
             faces.push(vec![i, i + n, j + n, j]);
         }
-        Self { positions, faces }
+        Self {
+            positions,
+            faces,
+            ..Default::default()
+        }
     }
 
     /// A straight wall, `length` along X, `thickness` along Y.
@@ -364,7 +402,11 @@ impl Mesh {
             faces.push(vec![k, 8 + k, 8 + n, n]);
             faces.push(vec![4 + k, 4 + n, 12 + n, 12 + k]);
         }
-        Self { positions, faces }
+        Self {
+            positions,
+            faces,
+            ..Default::default()
+        }
     }
 
     /// A wall with a door opening (`open_w` wide, `open_h` high) at the bottom middle.
@@ -458,7 +500,11 @@ impl Mesh {
         }
         let top = (rings - 1) * seg;
         faces.push((top..top + seg).collect());
-        Self { positions, faces }
+        Self {
+            positions,
+            faces,
+            ..Default::default()
+        }
     }
 
     /// A classical column: square-ish base, round shaft, capital.
@@ -516,6 +562,7 @@ impl Mesh {
         let mut out = Mesh {
             positions: self.positions.clone(),
             faces: self.faces.clone(),
+            ..Default::default()
         };
         out.positions.extend(
             self.positions
@@ -657,8 +704,12 @@ impl Mesh {
             }
         }
         self.positions = new_pos;
-        self.faces
-            .retain(|f| f.iter().all(|&i| remap[i as usize].is_some()));
+        self.retain_faces(|f| f.iter().all(|&i| remap[i as usize].is_some()));
+        self.seams
+            .retain(|e| remap[e[0] as usize].is_some() && remap[e[1] as usize].is_some());
+        for e in &mut self.seams {
+            *e = [remap[e[0] as usize].unwrap(), remap[e[1] as usize].unwrap()];
+        }
         for f in &mut self.faces {
             for i in f.iter_mut() {
                 *i = remap[*i as usize].unwrap();
@@ -669,20 +720,78 @@ impl Mesh {
 
     /// Removes repeated consecutive indices and degenerate faces.
     pub(crate) fn clean_faces(&mut self) {
-        for f in &mut self.faces {
-            f.dedup();
-            while f.len() > 1 && f.first() == f.last() {
-                f.pop();
+        let has_uvs = self.has_uvs();
+        for (fi, f) in self.faces.iter_mut().enumerate() {
+            // Drop repeated corners (and their texture coordinates with them).
+            let n = f.len();
+            let keep: Vec<bool> = (0..n)
+                .map(|i| n <= 1 || (i + 1 == n || f[i] != f[i + 1]) && (i + 1 < n || f[i] != f[0]))
+                .collect();
+            if keep.iter().all(|&k| k) {
+                continue;
+            }
+            let mut i = 0;
+            f.retain(|_| {
+                i += 1;
+                keep[i - 1]
+            });
+            if has_uvs {
+                let mut j = 0;
+                self.uvs[fi].retain(|_| {
+                    j += 1;
+                    keep[j - 1]
+                });
             }
         }
-        self.faces.retain(|f| {
+        self.retain_faces(|f| {
             let unique: HashSet<_> = f.iter().collect();
             f.len() >= 3 && unique.len() == f.len()
         });
     }
 
+    /// Keeps the faces for which `keep` is true, with their texture coordinates.
+    pub fn retain_faces(&mut self, mut keep: impl FnMut(&Vec<u32>) -> bool) {
+        let has_uvs = self.has_uvs();
+        let flags: Vec<bool> = self.faces.iter().map(&mut keep).collect();
+        let mut i = 0;
+        self.faces.retain(|_| {
+            i += 1;
+            flags[i - 1]
+        });
+        if has_uvs {
+            let mut j = 0;
+            self.uvs.retain(|_| {
+                j += 1;
+                flags[j - 1]
+            });
+        } else {
+            self.uvs.clear();
+        }
+    }
+
+    /// True when every face has a texture coordinate per corner.
+    pub fn has_uvs(&self) -> bool {
+        self.uvs.len() == self.faces.len()
+            && !self.faces.is_empty()
+            && self
+                .uvs
+                .iter()
+                .zip(&self.faces)
+                .all(|(u, f)| u.len() == f.len())
+    }
+
     pub fn append(&mut self, other: &Mesh) {
+        // Keep texture coordinates when both parts have them (or this one is empty).
+        let keep_uvs = other.has_uvs() && (self.faces.is_empty() || self.has_uvs());
+        if keep_uvs {
+            self.uvs.truncate(self.faces.len());
+            self.uvs.extend(other.uvs.iter().cloned());
+        } else {
+            self.uvs.clear();
+        }
         let base = self.positions.len() as u32;
+        self.seams
+            .extend(other.seams.iter().map(|e| [e[0] + base, e[1] + base]));
         self.positions.extend_from_slice(&other.positions);
         self.faces.extend(
             other
@@ -699,6 +808,9 @@ impl Mesh {
         if m.determinant() < 0.0 {
             for f in &mut self.faces {
                 f.reverse();
+            }
+            for u in &mut self.uvs {
+                u.reverse();
             }
         }
     }
@@ -1191,9 +1303,20 @@ impl Mesh {
         }
 
         let mut faces = Vec::with_capacity(self.faces.iter().map(|f| f.len()).sum());
+        let has_uvs = self.has_uvs();
+        let mut uvs: Vec<Vec<Vec2>> = Vec::new();
         for (fi, f) in self.faces.iter().enumerate() {
             let n = f.len();
             let ci = face_base + fi as u32;
+            if has_uvs {
+                // Texture coordinates are subdivided linearly, face by face.
+                let fu = &self.uvs[fi];
+                let center = fu.iter().copied().sum::<Vec2>() / n as f32;
+                for i in 0..n {
+                    let (prev, cur, next) = (fu[(i + n - 1) % n], fu[i], fu[(i + 1) % n]);
+                    uvs.push(vec![cur, (cur + next) * 0.5, center, (prev + cur) * 0.5]);
+                }
+            }
             for i in 0..n {
                 let prev = f[(i + n - 1) % n];
                 let cur = f[i];
@@ -1206,7 +1329,12 @@ impl Mesh {
                 ]);
             }
         }
-        let mut m = Mesh { positions, faces };
+        let mut m = Mesh {
+            positions,
+            faces,
+            uvs,
+            ..Default::default()
+        };
         m.remove_unused_vertices();
         m
     }
@@ -1230,9 +1358,13 @@ impl Mesh {
             nf.reverse();
             m.faces.push(nf);
         }
+        if self.has_uvs() {
+            m.uvs
+                .extend(self.uvs.iter().map(|u| u.iter().rev().copied().collect()));
+        }
         // Faces lying fully on the plane would be duplicated; drop the duplicates.
         let mut seen = HashSet::new();
-        m.faces.retain(|f| {
+        m.retain_faces(|f| {
             let mut k = f.clone();
             k.sort();
             seen.insert(k)
@@ -1286,7 +1418,7 @@ impl Mesh {
         out: &mut String,
         name: &str,
         xform: glam::Mat4,
-        vertex_offset: &mut u32,
+        offsets: &mut [u32; 2],
     ) {
         use std::fmt::Write;
         let _ = writeln!(out, "o {}", name.replace(char::is_whitespace, "_"));
@@ -1294,26 +1426,47 @@ impl Mesh {
             let w = xform.transform_point3(*p);
             let _ = writeln!(out, "v {:.6} {:.6} {:.6}", w.x, w.z, -w.y);
         }
+        let has_uv = self.has_uvs();
+        if has_uv {
+            for f in &self.uvs {
+                for u in f {
+                    let _ = writeln!(out, "vt {:.6} {:.6}", u.x, u.y);
+                }
+            }
+        }
         let flip = xform.determinant() < 0.0;
+        let mut t = offsets[1];
         for f in &self.faces {
             let _ = write!(out, "f");
-            let iter: Box<dyn Iterator<Item = &u32>> = if flip {
-                Box::new(f.iter().rev())
+            let order: Vec<usize> = if flip {
+                (0..f.len()).rev().collect()
             } else {
-                Box::new(f.iter())
+                (0..f.len()).collect()
             };
-            for &i in iter {
-                let _ = write!(out, " {}", i + 1 + *vertex_offset);
+            for c in order {
+                let v = f[c] + 1 + offsets[0];
+                if has_uv {
+                    let _ = write!(out, " {}/{}", v, t + c as u32 + 1);
+                } else {
+                    let _ = write!(out, " {v}");
+                }
             }
+            t += f.len() as u32;
             let _ = writeln!(out);
         }
-        *vertex_offset += self.positions.len() as u32;
+        offsets[0] += self.positions.len() as u32;
+        if has_uv {
+            offsets[1] = t;
+        }
     }
 
-    /// Parses an OBJ file into named meshes (one per `o`/`g`, or a single mesh).
+    /// Parses an OBJ file into named meshes (one per `o`/`g`, or a single mesh), with UVs
+    /// when every face of a mesh has them.
     pub fn parse_obj(text: &str) -> Vec<(String, Mesh)> {
+        type Group = (String, Vec<Vec<u32>>, Vec<Option<Vec<Vec2>>>);
         let mut all_pos: Vec<Vec3> = Vec::new();
-        let mut groups: Vec<(String, Vec<Vec<u32>>)> = vec![("Imported".to_string(), Vec::new())];
+        let mut all_uv: Vec<Vec2> = Vec::new();
+        let mut groups: Vec<Group> = vec![("Imported".to_string(), Vec::new(), Vec::new())];
         for line in text.lines() {
             let line = line.trim();
             let mut parts = line.split_whitespace();
@@ -1323,6 +1476,13 @@ impl Mesh {
                     if c.len() == 3 {
                         all_pos.push(Vec3::new(c[0], -c[2], c[1]));
                     }
+                }
+                Some("vt") => {
+                    let c: Vec<f32> = parts.take(2).filter_map(|s| s.parse().ok()).collect();
+                    all_uv.push(Vec2::new(
+                        c.first().copied().unwrap_or(0.0),
+                        c.get(1).copied().unwrap_or(0.0),
+                    ));
                 }
                 Some("o") | Some("g") => {
                     let name = parts.collect::<Vec<_>>().join(" ");
@@ -1334,19 +1494,38 @@ impl Mesh {
                     if groups.last().is_some_and(|g| g.1.is_empty()) {
                         groups.last_mut().unwrap().0 = name;
                     } else {
-                        groups.push((name, Vec::new()));
+                        groups.push((name, Vec::new(), Vec::new()));
                     }
                 }
                 Some("f") => {
                     let n = all_pos.len() as i64;
-                    let face: Vec<u32> = parts
-                        .filter_map(|s| s.split('/').next()?.parse::<i64>().ok())
-                        .map(|i| if i < 0 { n + i } else { i - 1 })
-                        .filter(|&i| i >= 0 && i < n)
-                        .map(|i| i as u32)
-                        .collect();
+                    let nt = all_uv.len() as i64;
+                    let resolve = |s: &str, n: i64| -> Option<usize> {
+                        let i = s.parse::<i64>().ok()?;
+                        let i = if i < 0 { n + i } else { i - 1 };
+                        (i >= 0 && i < n).then_some(i as usize)
+                    };
+                    let mut face = Vec::new();
+                    let mut uv = Some(Vec::new());
+                    for corner in parts {
+                        let mut it = corner.split('/');
+                        let Some(v) = it.next().and_then(|s| resolve(s, n)) else {
+                            continue;
+                        };
+                        face.push(v as u32);
+                        match it.next().and_then(|s| resolve(s, nt)) {
+                            Some(t) => {
+                                if let Some(uv) = uv.as_mut() {
+                                    uv.push(all_uv[t]);
+                                }
+                            }
+                            None => uv = None,
+                        }
+                    }
                     if face.len() >= 3 {
-                        groups.last_mut().unwrap().1.push(face);
+                        let g = groups.last_mut().unwrap();
+                        g.1.push(face);
+                        g.2.push(uv);
                     }
                 }
                 _ => {}
@@ -1355,10 +1534,17 @@ impl Mesh {
         groups
             .into_iter()
             .filter(|g| !g.1.is_empty())
-            .map(|(name, faces)| {
+            .map(|(name, faces, uvs)| {
+                let uvs: Vec<Vec<Vec2>> = if uvs.iter().all(|u| u.is_some()) {
+                    uvs.into_iter().flatten().collect()
+                } else {
+                    Vec::new()
+                };
                 let mut m = Mesh {
                     positions: all_pos.clone(),
                     faces,
+                    uvs,
+                    ..Default::default()
                 };
                 m.remove_unused_vertices();
                 (name, m)
@@ -1639,13 +1825,28 @@ mod tests {
     fn obj_roundtrip() {
         let m = Mesh::cube(2.0);
         let mut s = String::new();
-        let mut off = 0;
+        let mut off = [0, 0];
         m.write_obj(&mut s, "Cube", glam::Mat4::IDENTITY, &mut off);
         let parsed = Mesh::parse_obj(&s);
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].1.positions.len(), 8);
         assert_eq!(parsed[0].1.faces.len(), 6);
         assert!((parsed[0].1.positions[6] - m.positions[6]).length() < 1e-5);
+        assert!(!parsed[0].1.has_uvs());
+        // With UVs.
+        let mut m = Mesh::cube(2.0);
+        m.uvs = m.auto_uvs();
+        let mut s = String::new();
+        let mut off = [0, 0];
+        m.write_obj(&mut s, "Cube", glam::Mat4::IDENTITY, &mut off);
+        let parsed = &Mesh::parse_obj(&s)[0].1;
+        assert!(parsed.has_uvs());
+        assert_eq!(off[1], 24);
+        for f in 0..6 {
+            for c in 0..4 {
+                assert!((parsed.uvs[f][c] - m.uvs[f][c]).length() < 1e-5);
+            }
+        }
     }
 
     #[test]

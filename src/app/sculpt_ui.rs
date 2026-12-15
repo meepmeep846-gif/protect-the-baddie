@@ -470,9 +470,17 @@ impl PolyforgeApp {
     // Strokes
 
     /// Local ray of the sculpted object for a screen point: (origin, dir, model matrix).
-    fn local_ray(&self, view: &ViewInfo, screen: Vec2) -> Option<(Vec3, Vec3, glam::Mat4)> {
-        let s = self.sculpt.as_ref()?;
-        let o = self.scene.get(s.object)?;
+    pub(super) fn local_ray(
+        &self,
+        view: &ViewInfo,
+        screen: Vec2,
+    ) -> Option<(Vec3, Vec3, glam::Mat4)> {
+        let id = if self.mode == Mode::Paint {
+            self.scene.active?
+        } else {
+            self.sculpt.as_ref()?.object
+        };
+        let o = self.scene.get(id)?;
         let m = o.transform.matrix();
         let inv = m.inverse();
         let (ro, rd) = view.ray(screen);
@@ -487,6 +495,9 @@ impl PolyforgeApp {
         let Some((o, d, _)) = self.local_ray(view, to_vec2(p)) else {
             return false;
         };
+        if self.mode == Mode::Paint {
+            return self.paint_mesh().is_some_and(|m| m.raycast(o, d).is_some());
+        }
         self.sculpt
             .as_ref()
             .is_some_and(|s| s.raycast(o, d).is_some())
@@ -503,6 +514,19 @@ impl PolyforgeApp {
         let mods = self.ctx_modifiers;
         let mut brush = self.brush.brush;
         let mut invert = self.brush.invert;
+        if self.mode == Mode::Paint {
+            if self.paint.tool == crate::paint::PaintTool::Sample {
+                self.paint_sample(to_vec2(pos), view);
+                return;
+            }
+            // In paint strokes Smooth means soften and Invert the second color.
+            brush = if self.paint.tool == crate::paint::PaintTool::Blur {
+                Brush::Smooth
+            } else {
+                Brush::Draw
+            };
+            invert = false;
+        }
         let smooth_held = self.quick_held(QuickButton::Smooth);
         let invert_held = self.quick_held(QuickButton::Invert);
         if self.quick_active(QuickButton::Smooth) || (source == StrokeSource::Mouse && mods.shift) {
@@ -590,6 +614,10 @@ impl PolyforgeApp {
     }
 
     fn dab_at(&mut self, screen: Vec2, pressure: f32, view: &ViewInfo) {
+        if self.mode == Mode::Paint {
+            self.paint_dab(screen, pressure, view);
+            return;
+        }
         let Some((lo, ld, m)) = self.local_ray(view, screen) else {
             return;
         };
@@ -768,10 +796,15 @@ impl PolyforgeApp {
             (self.mouse_hover, false)
         };
         let Some(pos) = pos else { return };
+        let painting = self.mode == Mode::Paint;
         let brush = self.stroke.as_ref().map_or_else(
             || {
-                if self.quick_active(QuickButton::Smooth) {
+                if self.quick_active(QuickButton::Smooth)
+                    || (painting && self.paint.tool == crate::paint::PaintTool::Blur)
+                {
                     Brush::Smooth
+                } else if painting {
+                    Brush::Draw
                 } else {
                     self.brush.brush
                 }
@@ -779,7 +812,7 @@ impl PolyforgeApp {
             |s| s.brush,
         );
         let invert = self.stroke.as_ref().map_or_else(
-            || self.brush.invert != self.quick_active(QuickButton::Invert),
+            || (self.brush.invert && !painting) != self.quick_active(QuickButton::Invert),
             |s| s.invert,
         );
         let mut r = self.brush.radius;
@@ -788,7 +821,18 @@ impl PolyforgeApp {
                 r *= self.brush.shape_pressure(st.pressure).max(0.1);
             }
         }
-        let color = if brush == Brush::Smooth {
+        let color = if self.mode == Mode::Paint && brush != Brush::Smooth {
+            let c = if invert {
+                self.paint.color2
+            } else {
+                self.paint.color
+            };
+            Color32::from_rgb(
+                (c[0].clamp(0.0, 1.0) * 255.0) as u8,
+                (c[1].clamp(0.0, 1.0) * 255.0) as u8,
+                (c[2].clamp(0.0, 1.0) * 255.0) as u8,
+            )
+        } else if brush == Brush::Smooth {
             Color32::from_rgb(120, 190, 255)
         } else if invert && brush.can_invert() {
             Color32::from_rgb(255, 110, 110)
@@ -814,7 +858,8 @@ impl PolyforgeApp {
         let mut rects = Vec::new();
         let mut clicked: Vec<QuickButton> = Vec::new();
         egui::Area::new(egui::Id::unique("sculpt_quick_bar"))
-            .order(egui::Order::Foreground)
+            // Below windows such as Render, which can open over it.
+            .order(egui::Order::Middle)
             .fixed_pos(Pos2::new(
                 if self.toolbar_rect.is_positive() {
                     self.toolbar_rect.right() + 10.0
@@ -843,27 +888,54 @@ impl PolyforgeApp {
                             });
                             ui.vertical(|ui| {
                                 ui.small("Str.");
+                                let painting = self.mode == Mode::Paint;
+                                let strength = if painting {
+                                    &mut self.paint.strength
+                                } else {
+                                    self.brush.strength_mut()
+                                };
                                 ui.add(
-                                    egui::Slider::new(self.brush.strength_mut(), 0.0..=1.0)
+                                    egui::Slider::new(strength, 0.0..=1.0)
                                         .vertical()
                                         .show_value(false),
                                 );
-                                ui.small(format!("{:.2}", self.brush.strength(self.brush.brush)));
+                                let shown = if painting {
+                                    self.paint.strength
+                                } else {
+                                    self.brush.strength(self.brush.brush)
+                                };
+                                ui.small(format!("{shown:.2}"));
                             });
                         });
                         ui.add_space(4.0);
+                        if self.mode == Mode::Paint {
+                            // The paint color, within reach.
+                            ui.horizontal(|ui| {
+                                ui.color_edit_button_rgb(&mut self.paint.color);
+                                ui.color_edit_button_rgb(&mut self.paint.color2);
+                            });
+                        }
+                        let painting = self.mode == Mode::Paint;
                         for (b, icon, label, tip) in [
                             (
                                 QuickButton::Smooth,
                                 Icon::Smooth,
-                                "Smooth",
-                                "Hold with a finger while sculpting to smooth, or tap to switch on and off. (Shift)",
+                                if painting { "Soften" } else { "Smooth" },
+                                if painting {
+                                    "Hold with a finger while painting to soften, or tap to switch on and off. (Shift)"
+                                } else {
+                                    "Hold with a finger while sculpting to smooth, or tap to switch on and off. (Shift)"
+                                },
                             ),
                             (
                                 QuickButton::Invert,
                                 Icon::Invert,
-                                "Invert",
-                                "Hold with a finger to sculpt inwards instead of outwards, or tap to switch. (Ctrl)",
+                                if painting { "2nd color" } else { "Invert" },
+                                if painting {
+                                    "Hold with a finger to paint with the second color, or tap to switch. (Ctrl)"
+                                } else {
+                                    "Hold with a finger to sculpt inwards instead of outwards, or tap to switch. (Ctrl)"
+                                },
                             ),
                         ] {
                             let on = self.quick_active(b);
@@ -1072,7 +1144,14 @@ impl PolyforgeApp {
                 self.brush.radius = (self.brush.radius * 1.15).min(300.0);
                 true
             }
-            Key::Tab | Key::F | Key::Period | Key::Home | Key::H | Key::Escape => false,
+            Key::Tab
+            | Key::F
+            | Key::Period
+            | Key::Home
+            | Key::H
+            | Key::Escape
+            | Key::F12
+            | Key::Space => false,
             _ => true,
         }
     }

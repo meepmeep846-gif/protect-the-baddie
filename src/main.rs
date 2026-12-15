@@ -12,13 +12,16 @@ mod mesh;
 mod meshops;
 mod modifiers;
 mod net;
+mod paint;
 mod pen;
 mod raytrace;
 mod render;
 mod scene;
 mod sculpt;
 mod store;
+mod texture;
 mod update;
+mod uv;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {

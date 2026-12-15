@@ -6,7 +6,8 @@
 //! slice of samples, so the app stays responsive and the picture gets cleaner over time.
 
 use crate::scene::{LightKind, ObjectKind, Scene};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderSettings {
@@ -55,6 +56,8 @@ struct Mat {
     albedo: Vec3,
     rough: f32,
     metal: f32,
+    /// Index into `RenderJob::images`: the color comes from this image.
+    tex: Option<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -63,6 +66,7 @@ struct Tri {
     e1: Vec3,
     e2: Vec3,
     n: [Vec3; 3],
+    uv: [Vec2; 3],
     mat: u32,
 }
 
@@ -284,6 +288,7 @@ pub struct RenderJob {
     view: View,
     bvh: Bvh,
     mats: Vec<Mat>,
+    images: Vec<Arc<crate::texture::Image>>,
     lights: Vec<Light>,
     accum: Vec<Vec3>,
     alpha: Vec<f32>,
@@ -298,6 +303,7 @@ impl RenderJob {
     pub fn new(scene: &Scene, view: View, settings: RenderSettings) -> RenderJob {
         let mut tris = Vec::new();
         let mut mats = Vec::new();
+        let mut images: Vec<Arc<crate::texture::Image>> = Vec::new();
         let mut lights = Vec::new();
         for o in &scene.objects {
             if !o.visible {
@@ -323,7 +329,12 @@ impl RenderJob {
                         ),
                         rough: o.material.roughness.clamp(0.02, 1.0),
                         metal: o.material.metallic.clamp(0.0, 1.0),
+                        tex: scene.texture(o.material.texture).map(|t| {
+                            images.push(t.image.clone());
+                            images.len() as u32 - 1
+                        }),
                     });
+                    let textured = mats.last().is_some_and(|m| m.tex.is_some());
                     let mi = mats.len() as u32 - 1;
                     for t in mesh.triangles() {
                         let mut idx = t.v;
@@ -341,11 +352,21 @@ impl RenderJob {
                             }
                             None => [fn_; 3],
                         };
+                        let f = t.face as usize;
+                        let uv = if textured {
+                            idx.map(|i| {
+                                let c = mesh.faces[f].iter().position(|&x| x == i).unwrap_or(0);
+                                mesh.corner_uv(f, c)
+                            })
+                        } else {
+                            [Vec2::ZERO; 3]
+                        };
                         tris.push(Tri {
                             v0: p[0],
                             e1: p[1] - p[0],
                             e2: p[2] - p[0],
                             n,
+                            uv,
                             mat: mi,
                         });
                     }
@@ -389,6 +410,7 @@ impl RenderJob {
             view,
             bvh: Bvh::build(tris),
             mats,
+            images,
             lights,
             accum: vec![Vec3::ZERO; n],
             alpha: vec![0.0; n],
@@ -533,7 +555,11 @@ impl RenderJob {
                 alpha = 1.0;
             }
             let tri = &self.bvh.tris[ti as usize];
-            let m = self.mats[tri.mat as usize];
+            let mut m = self.mats[tri.mat as usize];
+            if let Some(ti) = m.tex {
+                let uv = tri.uv[0] * (1.0 - u - v) + tri.uv[1] * u + tri.uv[2] * v;
+                m.albedo = self.images[ti as usize].sample_linear(uv);
+            }
             let p = o + d * t;
             let geo = tri.e1.cross(tri.e2).normalize_or_zero();
             let mut n = (tri.n[0] * (1.0 - u - v) + tri.n[1] * u + tri.n[2] * v).normalize_or(geo);

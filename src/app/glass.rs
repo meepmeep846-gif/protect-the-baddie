@@ -75,6 +75,8 @@ pub enum Icon {
     Grab,
     Snake,
     Mask,
+    /// Texture Paint.
+    Brush,
     // Architecture
     Wall,
     Window,
@@ -1039,6 +1041,20 @@ fn draw(pen: Pen, icon: Icon, a: Anim) {
             }
         }
         // ---- Sculpt brushes
+        Icon::Brush => {
+            let p = pen.rotated(-0.12 * h, 12.0, 12.0).moved(0.0, -1.5 * pulse);
+            p.line(&[(20.5, 3.5), (13.5, 10.5)]);
+            p.closed(&[(13.5, 8.8), (15.2, 10.5), (11.6, 14.1), (9.9, 12.4)]);
+            let tip = [
+                (9.9, 12.4),
+                (11.6, 14.1),
+                (9.4, 18.6),
+                (4.2, 20.2),
+                (5.8, 15.0),
+            ];
+            p.fill(&tip, 0.35 + 0.3 * a.selected);
+            p.closed(&tip);
+        }
         Icon::Draw => {
             let ry = 6.5 + 1.8 * h + pulse;
             let mut pts = vec![(3.0, 18.0), (5.5, 18.0)];

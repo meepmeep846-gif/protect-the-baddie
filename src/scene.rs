@@ -53,6 +53,8 @@ pub struct Material {
     pub color: [f32; 3],
     pub roughness: f32,
     pub metallic: f32,
+    /// Image texture for the color (id in `Scene::textures`); replaces `color` when set.
+    pub texture: Option<u64>,
 }
 
 impl Default for Material {
@@ -61,6 +63,7 @@ impl Default for Material {
             color: [0.8, 0.8, 0.8],
             roughness: 0.5,
             metallic: 0.0,
+            texture: None,
         }
     }
 }
@@ -241,6 +244,9 @@ pub struct Scene {
     /// Collection names in Outliner order (including empty ones).
     #[serde(default)]
     pub collections: Vec<String>,
+    /// Images used by materials.
+    #[serde(default)]
+    pub textures: Vec<crate::texture::Texture>,
 }
 
 impl Scene {
@@ -327,6 +333,34 @@ impl Scene {
             .map(|i| format!("{base}.{i:03}"))
             .find(|n| !self.objects.iter().any(|o| &o.name == n))
             .unwrap()
+    }
+
+    pub fn texture(&self, id: Option<u64>) -> Option<&crate::texture::Texture> {
+        let id = id?;
+        self.textures.iter().find(|t| t.id == id)
+    }
+
+    pub fn texture_mut(&mut self, id: u64) -> Option<&mut crate::texture::Texture> {
+        self.textures.iter_mut().find(|t| t.id == id)
+    }
+
+    /// Adds a texture and returns its id.
+    pub fn add_texture(&mut self, name: &str, image: crate::texture::Image) -> u64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.textures
+            .push(crate::texture::Texture::new(id, name, image));
+        id
+    }
+
+    /// Removes textures no material uses.
+    pub fn prune_textures(&mut self) {
+        let used: HashSet<u64> = self
+            .objects
+            .iter()
+            .filter_map(|o| o.material.texture)
+            .collect();
+        self.textures.retain(|t| used.contains(&t.id));
     }
 
     pub fn get(&self, id: u64) -> Option<&Object> {
@@ -551,7 +585,7 @@ impl Scene {
 
     pub fn to_obj(&self, only_selected: bool) -> String {
         let mut out = String::from("# Exported from Polyforge\n");
-        let mut offset = 0;
+        let mut offset = [0, 0];
         for o in &self.objects {
             if !o.visible || !o.is_mesh() || (only_selected && !self.selected.contains(&o.id)) {
                 continue;
@@ -586,6 +620,7 @@ fn camera_mesh() -> Mesh {
             vec![5, 6, 7],
             vec![7, 6, 5],
         ],
+        ..Default::default()
     }
 }
 

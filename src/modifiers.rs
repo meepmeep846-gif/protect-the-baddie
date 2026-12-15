@@ -464,6 +464,7 @@ fn decimate(mesh: Mesh, ratio: f32) -> Mesh {
                 .iter()
                 .map(|f| f.iter().map(|&i| map[i as usize]).collect())
                 .collect(),
+            ..Default::default()
         };
         out.clean_faces();
         let mut seen = HashSet::new();
