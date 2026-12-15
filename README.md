@@ -29,6 +29,9 @@ It runs in **Safari on iPad** (no App Store, no Mac, no fees) and also as a desk
 - **Modifiers**, non-destructive and in a stack you can reorder, switch off and apply: Mirror (X, Y, Z),
   Array, Bevel, Solidify, Smooth, Displace (noise), Screw, Simple Deform (twist, bend, taper,
   stretch), Cast, Decimate, Weld, Triangulate, Wireframe, plus Catmull–Clark subdivision (0–3 levels)
+- **Lights, cameras and rendering**: point, sun, spot and area lights with color and power; cameras with
+  field of view and "look through"; Render Image (F12) is a path tracer with soft shadows, reflections,
+  bounced light, world light, exposure and transparent background, saved as PNG
 - **"Adjust last operation" panel**: tweak extrude distance, primitive size/segments, array count… after the fact
 - **Materials**: base color, roughness, metallic; flat or smooth shading
 - **Viewport**: orbit / pan / zoom, axis navigation ball, perspective / orthographic, floor grid,
@@ -175,6 +178,7 @@ cargo test
 | `src/meshops.rs` | Bevel, loop cut, edge loops / rings, bridge, bisect and knife |
 | `src/csg.rs` | Boolean operations (BSP tree) |
 | `src/modifiers.rs` | The modifier stack (Array, Bevel, Displace, Screw, Simple Deform, …) |
+| `src/raytrace.rs` | Render Image: BVH path tracer with lights, shadows and reflections |
 | `src/formats.rs` | STL and glTF / GLB import and export |
 | `src/scene.rs` | Objects, transforms, materials, modifiers |
 | `src/camera.rs` | Orbit camera, projection and picking rays |

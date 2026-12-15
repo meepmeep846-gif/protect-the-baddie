@@ -91,6 +91,69 @@ impl Modifiers {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LightKind {
+    /// Shines in all directions from a point.
+    Point,
+    /// Parallel light from far away; only its direction counts.
+    Sun,
+    /// A cone of light.
+    Spot,
+    /// A glowing square that gives soft shadows.
+    Area,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LightData {
+    pub kind: LightKind,
+    pub color: [f32; 3],
+    /// Watts for point, spot and area lights; W/m² for the sun.
+    pub power: f32,
+    /// Size of the light: softer shadows when bigger (meters; degrees for the sun).
+    pub radius: f32,
+    /// Full cone angle of a spot light, degrees.
+    pub spot_angle: f32,
+    /// Soft edge of the spot cone, 0..1.
+    pub spot_blend: f32,
+}
+
+impl Default for LightData {
+    fn default() -> Self {
+        Self {
+            kind: LightKind::Point,
+            color: [1.0, 1.0, 1.0],
+            power: 1000.0,
+            radius: 0.1,
+            spot_angle: 45.0,
+            spot_blend: 0.15,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CameraData {
+    /// Vertical field of view, degrees.
+    pub fov: f32,
+}
+
+impl Default for CameraData {
+    fn default() -> Self {
+        Self { fov: 40.0 }
+    }
+}
+
+/// What an object is. Lights and cameras keep a small mesh only so they can be seen and tapped;
+/// it is not rendered, exported or edited.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum ObjectKind {
+    #[default]
+    Mesh,
+    Light(LightData),
+    Camera(CameraData),
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Object {
     pub id: u64,
@@ -105,6 +168,8 @@ pub struct Object {
     pub visible: bool,
     #[serde(default)]
     pub modifiers: Modifiers,
+    #[serde(default)]
+    pub kind: ObjectKind,
 }
 
 fn yes() -> bool {
@@ -112,6 +177,10 @@ fn yes() -> bool {
 }
 
 impl Object {
+    pub fn is_mesh(&self) -> bool {
+        self.kind == ObjectKind::Mesh
+    }
+
     /// The mesh with modifiers applied (what is rendered and exported).
     pub fn evaluated_mesh(&self) -> Mesh {
         let mut m = if self.modifiers.mirror_x {
@@ -184,8 +253,46 @@ impl Scene {
             smooth: false,
             visible: true,
             modifiers: Modifiers::default(),
+            kind: ObjectKind::Mesh,
         });
         id
+    }
+
+    /// Adds a light or camera with its small stand-in mesh.
+    pub fn add_special(&mut self, kind: ObjectKind, transform: Transform) -> u64 {
+        let (name, mesh, color) = match &kind {
+            ObjectKind::Light(l) => (
+                match l.kind {
+                    LightKind::Point => "Point light",
+                    LightKind::Sun => "Sun",
+                    LightKind::Spot => "Spot light",
+                    LightKind::Area => "Area light",
+                },
+                match l.kind {
+                    LightKind::Area => Mesh::plane(1.0, 1),
+                    _ => Mesh::ico_sphere(0.15, 1),
+                },
+                [1.0, 0.85, 0.35],
+            ),
+            ObjectKind::Camera(_) => ("Camera", camera_mesh(), [0.35, 0.35, 0.38]),
+            ObjectKind::Mesh => ("Object", Mesh::cube(1.0), [0.8, 0.8, 0.8]),
+        };
+        let id = self.add(name, mesh, transform);
+        let o = self.get_mut(id).unwrap();
+        o.kind = kind;
+        o.material.color = color;
+        id
+    }
+
+    /// The camera used for rendering: the active object if it is a camera, else the first one.
+    pub fn render_camera(&self) -> Option<&Object> {
+        self.active_object()
+            .filter(|o| matches!(o.kind, ObjectKind::Camera(_)))
+            .or_else(|| {
+                self.objects
+                    .iter()
+                    .find(|o| matches!(o.kind, ObjectKind::Camera(_)))
+            })
     }
 
     pub fn unique_name(&self, base: &str) -> String {
@@ -247,7 +354,7 @@ impl Scene {
         let inv = self.get(active).unwrap().transform.matrix().inverse();
         let mut merged = Mesh::default();
         for o in &self.objects {
-            if self.selected.contains(&o.id) && o.id != active {
+            if self.selected.contains(&o.id) && o.id != active && o.is_mesh() {
                 let mut m = o.mesh.clone();
                 m.transform(inv * o.transform.matrix());
                 merged.append(&m);
@@ -275,12 +382,38 @@ impl Scene {
         let mut out = String::from("# Exported from Polyforge\n");
         let mut offset = 0;
         for o in &self.objects {
-            if !o.visible || (only_selected && !self.selected.contains(&o.id)) {
+            if !o.visible || !o.is_mesh() || (only_selected && !self.selected.contains(&o.id)) {
                 continue;
             }
             o.evaluated_mesh()
                 .write_obj(&mut out, &o.name, o.transform.matrix(), &mut offset);
         }
         out
+    }
+}
+
+/// A small pyramid that looks along local -Z (like a camera in Blender), with a nub on top.
+fn camera_mesh() -> Mesh {
+    let (w, h, d) = (0.4, 0.3, 0.6);
+    Mesh {
+        positions: vec![
+            Vec3::ZERO,
+            Vec3::new(-w, -h, -d),
+            Vec3::new(w, -h, -d),
+            Vec3::new(w, h, -d),
+            Vec3::new(-w, h, -d),
+            Vec3::new(-0.15, h + 0.05, -d),
+            Vec3::new(0.15, h + 0.05, -d),
+            Vec3::new(0.0, h + 0.25, -d),
+        ],
+        faces: vec![
+            vec![0, 2, 1],
+            vec![0, 3, 2],
+            vec![0, 4, 3],
+            vec![0, 1, 4],
+            vec![1, 2, 3, 4],
+            vec![5, 6, 7],
+            vec![7, 6, 5],
+        ],
     }
 }
