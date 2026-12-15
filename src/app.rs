@@ -11,8 +11,9 @@ use crate::camera::{Camera, ViewInfo};
 use crate::csg::BoolOp;
 use crate::io::{self, Inbox};
 use crate::mesh::Mesh;
+use crate::raytrace::{RenderJob, RenderSettings};
 use crate::render::{FrameDesc, MeshGpuData, ObjectDraw, Overlay, Renderer};
-use crate::scene::{Object, Scene, Transform};
+use crate::scene::{CameraData, LightData, LightKind, Object, ObjectKind, Scene, Transform};
 use crate::sculpt::{Brush, BrushSettings, GrabState, SculptSession};
 
 mod draw2d;
@@ -558,6 +559,13 @@ pub struct PolyforgeApp {
     /// The view when the first finger of a gesture landed (to undo palm-induced orbits).
     finger_camera: Option<(f64, Camera)>,
     ctx_modifiers: egui::Modifiers,
+    /// "Render Image": the window, its settings and the job in progress.
+    show_render: bool,
+    render_settings: RenderSettings,
+    render_job: Option<RenderJob>,
+    render_tex: Option<egui::TextureHandle>,
+    render_budget: usize,
+    render_shown_at: f64,
     // --- Autosave bookkeeping
     edit_counter: u64,
     last_saved: Option<(u64, String)>,
@@ -751,6 +759,12 @@ impl PolyforgeApp {
             quick_hold_used: [false; 2],
             finger_camera: None,
             ctx_modifiers: egui::Modifiers::NONE,
+            show_render: false,
+            render_settings: RenderSettings::default(),
+            render_job: None,
+            render_tex: None,
+            render_budget: 1500,
+            render_shown_at: 0.0,
             edit_counter: 0,
             last_saved: None,
             scene_inbox: Default::default(),
@@ -1117,8 +1131,12 @@ impl PolyforgeApp {
             .selected
             .iter()
             .copied()
-            .filter(|&id| id != active)
+            .filter(|&id| id != active && self.scene.get(id).is_some_and(|o| o.is_mesh()))
             .collect();
+        if self.scene.get(active).is_some_and(|o| !o.is_mesh()) {
+            self.status = "The active object must be a mesh.".into();
+            return;
+        }
         if others.is_empty() {
             self.status = "Select two objects: the cutter first, then the main one.".into();
             return;
@@ -1278,6 +1296,414 @@ impl PolyforgeApp {
         }
     }
 
+    // ------------------------------------------------------------------
+    // Lights, cameras and rendering
+
+    /// A rotation that points local -Z from `from` toward `to` (Z stays up where possible).
+    fn look_rotation(from: Vec3, to: Vec3) -> Quat {
+        let f = (to - from).normalize_or(-Vec3::Z);
+        let z = -f;
+        let x = Vec3::Z.cross(z).try_normalize().unwrap_or(Vec3::X);
+        let y = z.cross(x);
+        Quat::from_mat3(&glam::Mat3::from_cols(x, y, z)).normalize()
+    }
+
+    fn add_light(&mut self, kind: LightKind) {
+        self.push_undo();
+        if self.mode != Mode::Object {
+            self.set_mode(Mode::Object);
+        }
+        let target = Vec3::new(self.camera.target.x, self.camera.target.y, 0.0);
+        let (loc, power, radius) = match kind {
+            LightKind::Point => (target + Vec3::new(2.0, -2.0, 4.0), 1000.0, 0.1),
+            LightKind::Sun => (target + Vec3::new(0.0, 0.0, 6.0), 3.0, 2.0),
+            LightKind::Spot => (target + Vec3::new(3.0, -3.0, 5.0), 1500.0, 0.1),
+            LightKind::Area => (target + Vec3::new(-2.5, -2.5, 4.0), 500.0, 0.0),
+        };
+        let aim = if kind == LightKind::Sun {
+            loc + Vec3::new(0.5, -0.4, -1.0)
+        } else {
+            target
+        };
+        let id = self.scene.add_special(
+            ObjectKind::Light(LightData {
+                kind,
+                power,
+                radius,
+                ..Default::default()
+            }),
+            Transform {
+                location: loc,
+                rotation: Self::look_rotation(loc, aim),
+                scale: if kind == LightKind::Area {
+                    Vec3::splat(2.0)
+                } else {
+                    Vec3::ONE
+                },
+            },
+        );
+        self.scene.select_only(id);
+        self.status = "Added a light – Render ▸ Render image (F12) to see it".into();
+    }
+
+    fn add_camera(&mut self) {
+        self.push_undo();
+        if self.mode != Mode::Object {
+            self.set_mode(Mode::Object);
+        }
+        let id = self.scene.add_special(
+            ObjectKind::Camera(CameraData {
+                fov: self.camera.fov_y.to_degrees(),
+            }),
+            self.view_transform(),
+        );
+        self.scene.select_only(id);
+        self.status = "Added a camera where you are looking from".into();
+    }
+
+    /// Where the viewport camera is, as an object transform looking along -Z.
+    fn view_transform(&self) -> Transform {
+        let eye = self.camera.eye();
+        Transform {
+            location: eye,
+            rotation: Self::look_rotation(eye, self.camera.target),
+            scale: Vec3::ONE,
+        }
+    }
+
+    fn camera_to_view(&mut self) {
+        let Some(id) = self.scene.render_camera().map(|o| o.id) else {
+            self.status = "Add a camera first (Add ▸ Camera).".into();
+            return;
+        };
+        let t = self.view_transform();
+        let fov = self.camera.fov_y.to_degrees();
+        self.object_edit("Camera moved to this view", |s| {
+            if let Some(o) = s.get_mut(id) {
+                o.transform = t;
+                if let ObjectKind::Camera(c) = &mut o.kind {
+                    c.fov = fov;
+                }
+            }
+        });
+    }
+
+    fn view_through_camera(&mut self) {
+        let Some(o) = self.scene.render_camera() else {
+            self.status = "There is no camera yet (Add ▸ Camera).".into();
+            return;
+        };
+        let ObjectKind::Camera(c) = &o.kind else {
+            return;
+        };
+        let v = crate::raytrace::camera_view(o.transform.matrix(), c.fov);
+        let f = v.forward;
+        self.camera.pitch = (-f.z).clamp(-1.0, 1.0).asin().clamp(-1.5607, 1.5607);
+        self.camera.yaw = (-f.y).atan2(-f.x);
+        self.camera.fov_y = c.fov.to_radians();
+        self.camera.ortho = false;
+        self.camera.target = v.eye + f * self.camera.distance;
+        self.status = "Looking through the camera".into();
+    }
+
+    fn start_render(&mut self) {
+        let view = match self.scene.render_camera() {
+            Some(o) => match &o.kind {
+                ObjectKind::Camera(c) => crate::raytrace::camera_view(o.transform.matrix(), c.fov),
+                _ => return,
+            },
+            None => {
+                let eye = self.camera.eye();
+                let forward = self.camera.forward();
+                let up = if self.camera.pitch.abs() > 1.56 {
+                    Vec3::new(-self.camera.yaw.cos(), -self.camera.yaw.sin(), 0.0)
+                } else {
+                    Vec3::Z
+                };
+                crate::raytrace::View {
+                    eye,
+                    forward,
+                    up,
+                    fov_y: self.camera.fov_y,
+                    ortho_half: if self.camera.ortho {
+                        self.camera.distance * (self.camera.fov_y * 0.5).tan()
+                    } else {
+                        0.0
+                    },
+                }
+            }
+        };
+        self.render_job = Some(RenderJob::new(
+            &self.scene,
+            view,
+            self.render_settings.clone(),
+        ));
+        self.render_tex = None;
+        self.show_render = true;
+        self.status = "Rendering…".into();
+    }
+
+    fn render_menu(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Render image  (F12)").clicked() {
+            self.start_render();
+            ui.close();
+        }
+        if ui.button("Render window").clicked() {
+            self.show_render = true;
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Look through camera  (0)").clicked() {
+            self.view_through_camera();
+            ui.close();
+        }
+        if ui.button("Move camera to this view").clicked() {
+            self.camera_to_view();
+            ui.close();
+        }
+        ui.separator();
+        ui.weak("Renders from the camera, or from this view if there is none.");
+    }
+
+    fn render_window(&mut self, ctx: &egui::Context) {
+        if !self.show_render {
+            return;
+        }
+        // Trace some more samples, keeping the app smooth.
+        if let Some(job) = &mut self.render_job {
+            if !job.done() {
+                // About 30 ms of tracing per frame, in small chunks so the clock is checked often.
+                let start = crate::store::now_ms();
+                while !job.done() && crate::store::now_ms() - start < 30.0 {
+                    job.step(self.render_budget);
+                }
+                ctx.request_repaint();
+                if job.done() {
+                    self.status = "Render finished".into();
+                }
+            }
+            let refresh = self.render_tex.is_none()
+                || job.done()
+                || self.frame_time - self.render_shown_at > 0.4;
+            if refresh {
+                let (w, h) = (job.settings.width as usize, job.settings.height as usize);
+                let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &job.rgba());
+                match &mut self.render_tex {
+                    Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+                    None => {
+                        self.render_tex =
+                            Some(ctx.load_texture("render", img, egui::TextureOptions::LINEAR))
+                    }
+                }
+                self.render_shown_at = self.frame_time;
+            }
+        }
+        let mut open = true;
+        let mut start = false;
+        let mut save = false;
+        let mut stop = false;
+        egui::Window::new("Render")
+            .open(&mut open)
+            .default_width(560.0)
+            .resizable(true)
+            .show(ctx, |ui| {
+                let st = &mut self.render_settings;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Size");
+                    for (w, h) in [(640, 360), (960, 540), (1280, 720), (1920, 1080), (1080, 1080)] {
+                        if ui
+                            .selectable_label(st.width == w && st.height == h, format!("{w}×{h}"))
+                            .clicked()
+                        {
+                            st.width = w;
+                            st.height = h;
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Samples");
+                    for n in [8, 32, 128, 512] {
+                        ui.selectable_value(&mut st.samples, n, n.to_string());
+                    }
+                    ui.label("Bounces");
+                    ui.add(egui::DragValue::new(&mut st.bounces).range(0..=8));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("World");
+                    ui.color_edit_button_rgb(&mut st.world);
+                    ui.add(
+                        egui::DragValue::new(&mut st.world_strength)
+                            .range(0.0..=10.0)
+                            .speed(0.02)
+                            .prefix("strength "),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut st.exposure)
+                            .range(-6.0..=6.0)
+                            .speed(0.05)
+                            .prefix("exposure "),
+                    );
+                    ui.checkbox(&mut st.transparent, "Transparent background");
+                });
+                ui.horizontal(|ui| {
+                    let busy = self.render_job.as_ref().is_some_and(|j| !j.done());
+                    if ui.button(if busy { "Restart" } else { "Render" }).clicked() {
+                        start = true;
+                    }
+                    if busy && ui.button("Stop").clicked() {
+                        stop = true;
+                    }
+                    if self.render_job.is_some() && ui.button("Save PNG").clicked() {
+                        save = true;
+                    }
+                    if let Some(job) = &self.render_job {
+                        ui.add(
+                            egui::ProgressBar::new(job.progress())
+                                .text(format!("{} / {} samples", job.pass, job.settings.samples)),
+                        );
+                    }
+                });
+                if let Some(job) = &self.render_job {
+                    if !job.had_lights {
+                        ui.weak("No lights in the scene: a default sun is used (Add ▸ Light).");
+                    }
+                }
+                if let Some(tex) = &self.render_tex {
+                    let size = tex.resolution_vec2();
+                    let w = ui.available_width().max(100.0);
+                    ui.image((tex.id(), size * (w / size.x).min(1.0)));
+                } else {
+                    ui.weak("Press Render. It renders from the camera (or from this view if there is no camera), with shadows, reflections and light bouncing between surfaces.");
+                }
+            });
+        if start {
+            self.start_render();
+        }
+        if stop {
+            if let Some(job) = &mut self.render_job {
+                job.settings.samples = job.pass.max(1);
+            }
+        }
+        if save {
+            if let Some(job) = &self.render_job {
+                let (w, h) = (job.settings.width, job.settings.height);
+                let mut bytes = Vec::new();
+                {
+                    let mut enc = png::Encoder::new(&mut bytes, w, h);
+                    enc.set_color(png::ColorType::Rgba);
+                    enc.set_depth(png::BitDepth::Eight);
+                    if let Ok(mut wr) = enc.write_header() {
+                        let _ = wr.write_image_data(&job.rgba());
+                    }
+                }
+                self.status = io::save_file("render.png", &bytes).unwrap_or_else(|e| e);
+            }
+        }
+        if !open {
+            self.show_render = false;
+        }
+    }
+
+    fn light_panel(&mut self, ui: &mut egui::Ui, id: u64) {
+        let Some(ObjectKind::Light(mut l)) = self.scene.get(id).map(|o| o.kind.clone()) else {
+            return;
+        };
+        let before = l.clone();
+        let mut begin = false;
+        ui.horizontal_wrapped(|ui| {
+            for (k, name) in [
+                (LightKind::Point, "Point"),
+                (LightKind::Sun, "Sun"),
+                (LightKind::Spot, "Spot"),
+                (LightKind::Area, "Area"),
+            ] {
+                begin |= ui.selectable_value(&mut l.kind, k, name).changed();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Color");
+            begin |= ui.color_edit_button_rgb(&mut l.color).changed();
+        });
+        let mut track = |r: egui::Response| {
+            if r.drag_started() || (r.changed() && !r.dragged()) {
+                begin = true;
+            }
+        };
+        let (unit, max) = if l.kind == LightKind::Sun {
+            ("Strength (W/m²)", 50.0)
+        } else {
+            ("Power (W)", 100_000.0)
+        };
+        track(
+            ui.add(
+                egui::Slider::new(&mut l.power, 0.0..=max)
+                    .logarithmic(true)
+                    .text(unit),
+            ),
+        );
+        let (rname, rmax) = if l.kind == LightKind::Sun {
+            ("Angle° (softness)", 30.0)
+        } else {
+            ("Radius (softness)", 2.0)
+        };
+        if l.kind != LightKind::Area {
+            track(ui.add(egui::Slider::new(&mut l.radius, 0.0..=rmax).text(rname)));
+        } else {
+            ui.weak("Size: scale the light object.");
+        }
+        if l.kind == LightKind::Spot {
+            track(ui.add(egui::Slider::new(&mut l.spot_angle, 1.0..=179.0).text("Cone°")));
+            track(ui.add(egui::Slider::new(&mut l.spot_blend, 0.0..=1.0).text("Soft edge")));
+        }
+        if l != before {
+            if begin {
+                self.push_undo();
+            }
+            if let Some(o) = self.scene.get_mut(id) {
+                if l.kind != before.kind {
+                    o.mesh = if l.kind == LightKind::Area {
+                        Mesh::plane(1.0, 1)
+                    } else {
+                        Mesh::ico_sphere(0.15, 1)
+                    };
+                }
+                o.kind = ObjectKind::Light(l);
+            }
+        }
+        if ui.button("Render image (F12)").clicked() {
+            self.start_render();
+        }
+    }
+
+    fn camera_panel(&mut self, ui: &mut egui::Ui, id: u64) {
+        let Some(ObjectKind::Camera(mut c)) = self.scene.get(id).map(|o| o.kind.clone()) else {
+            return;
+        };
+        let r = ui.add(egui::Slider::new(&mut c.fov, 5.0..=120.0).text("Field of view°"));
+        if r.changed() {
+            if r.drag_started() || !r.dragged() {
+                self.push_undo();
+            }
+            if let Some(o) = self.scene.get_mut(id) {
+                o.kind = ObjectKind::Camera(c);
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Look through").clicked() {
+                self.scene.active = Some(id);
+                self.view_through_camera();
+            }
+            if ui.button("Move to this view").clicked() {
+                self.scene.active = Some(id);
+                self.camera_to_view();
+            }
+            if ui.button("Render (F12)").clicked() {
+                self.scene.active = Some(id);
+                self.start_render();
+            }
+        });
+    }
+
     fn select_mode_fixup_after_extrude(&mut self) {
         if self.tool == Tool::Select || self.tool == Tool::Box {
             self.tool = Tool::Move;
@@ -1376,6 +1802,10 @@ impl PolyforgeApp {
         }
         if mode != Mode::Object && self.scene.active_object().is_none() {
             self.status = "Select an object first.".into();
+            return;
+        }
+        if mode != Mode::Object && self.scene.active_object().is_some_and(|o| !o.is_mesh()) {
+            self.status = "Lights and cameras have no shape to edit or sculpt.".into();
             return;
         }
         if self.mode == Mode::Sculpt {
@@ -2537,6 +2967,8 @@ impl PolyforgeApp {
                     self.scene.selected = saved;
                 }
                 Key::Escape => self.cancel_transform(),
+                Key::F12 => self.start_render(),
+                Key::Num0 if self.mode == Mode::Object => self.view_through_camera(),
                 Key::Num1 if self.mode == Mode::Edit => self.select_mode = SelectMode::Vertex,
                 Key::Num2 if self.mode == Mode::Edit => self.select_mode = SelectMode::Edge,
                 Key::Num3 if self.mode == Mode::Edit => self.select_mode = SelectMode::Face,
@@ -2677,6 +3109,23 @@ impl PolyforgeApp {
                         }
                     }
                 });
+                ui.menu_button("Light", |ui| {
+                    for (k, name) in [
+                        (LightKind::Point, "Point"),
+                        (LightKind::Sun, "Sun"),
+                        (LightKind::Spot, "Spot"),
+                        (LightKind::Area, "Area (soft)"),
+                    ] {
+                        if ui.button(name).clicked() {
+                            self.add_light(k);
+                            ui.close();
+                        }
+                    }
+                });
+                if ui.button("Camera (from this view)").clicked() {
+                    self.add_camera();
+                    ui.close();
+                }
             });
             if self.mode == Mode::Object {
                 ui.menu_button("Object", |ui| self.object_menu(ui));
@@ -2731,6 +3180,7 @@ impl PolyforgeApp {
                     ui.close();
                 }
             });
+            ui.menu_button("Render", |ui| self.render_menu(ui));
             ui.menu_button("Help", |ui| {
                 if ui.button("Touch & keyboard controls").clicked() {
                     self.show_help = true;
@@ -3794,15 +4244,28 @@ impl PolyforgeApp {
                         .default_open(true)
                         .show(ui, |ui| self.edit_panel(ui));
                 }
+                let kind = self.scene.get(active).map(|o| o.kind.clone());
+                if let Some(ObjectKind::Light(_)) = kind {
+                    egui::CollapsingHeader::new("Light")
+                        .default_open(true)
+                        .show(ui, |ui| self.light_panel(ui, active));
+                }
+                if let Some(ObjectKind::Camera(_)) = kind {
+                    egui::CollapsingHeader::new("Camera")
+                        .default_open(true)
+                        .show(ui, |ui| self.camera_panel(ui, active));
+                }
                 egui::CollapsingHeader::new("Transform")
                     .default_open(true)
                     .show(ui, |ui| self.transform_panel(ui, active));
-                egui::CollapsingHeader::new("Modifiers")
-                    .default_open(true)
-                    .show(ui, |ui| self.modifier_panel(ui, active));
-                egui::CollapsingHeader::new("Material")
-                    .default_open(true)
-                    .show(ui, |ui| self.material_panel(ui, active));
+                if kind == Some(ObjectKind::Mesh) {
+                    egui::CollapsingHeader::new("Modifiers")
+                        .default_open(true)
+                        .show(ui, |ui| self.modifier_panel(ui, active));
+                    egui::CollapsingHeader::new("Material")
+                        .default_open(true)
+                        .show(ui, |ui| self.material_panel(ui, active));
+                }
             });
     }
 
@@ -4630,6 +5093,12 @@ impl PolyforgeApp {
             ui.label("• Soft: with “Soft” on, moving vertices also pulls the ones within the radius r");
             ui.label("• Mesh → Bisect cuts with a flat plane (X/Y/Z, can remove one half) · Bridge joins two holes");
             ui.label("• Select → Edge loop / Edge ring selects a whole loop from one selected edge");
+            ui.separator();
+            ui.heading("Lights, camera, render");
+            ui.label("• Add ▸ Light: Point, Sun, Spot or Area (soft). Color and power are in the Properties panel");
+            ui.label("• Add ▸ Camera puts a camera where you are looking from; 0 looks through it");
+            ui.label("• Render ▸ Render image (F12) traces light with shadows, reflections and bounced light");
+            ui.label("• In the Render window: size, samples, world light, exposure, then Save PNG");
             ui.label("• Object → Boolean: select the cutter, then the main object, and pick Difference, Union or Intersect");
             ui.separator();
             ui.heading("Sculpt Mode (Apple Pencil)");
@@ -4658,6 +5127,7 @@ impl PolyforgeApp {
             ui.label("A select all · Alt+A none · X/Delete delete · Shift+D duplicate");
             ui.label("E extrude · I inset · M merge · L select linked · F frame selected · H x-ray");
             ui.label("Ctrl+B bevel · Ctrl+R loop cut · K knife · O soft (proportional) editing");
+            ui.label("F12 render image · 0 look through the camera");
             ui.label("Shift+H show only selected · Alt+H show all · File → Save picture (PNG)");
             ui.label("Ctrl+Z undo · Ctrl+Shift+Z redo · Ctrl+S save project · Esc cancel drag");
             ui.label("Sculpt: X draw · C clay · Shift+C crease · I inflate · S smooth · T flatten · P pinch · G grab · K snake hook · M mask");
@@ -4977,6 +5447,76 @@ impl PolyforgeApp {
 
         let mut overlay = Overlay::default();
         let ppp = ui.ctx().pixels_per_point();
+        // Light directions, spot cones and camera frames.
+        for o in &self.scene.objects {
+            if !o.visible {
+                continue;
+            }
+            let m = o.transform.matrix();
+            let p = m.transform_point3(Vec3::ZERO);
+            let dir = m.transform_vector3(-Vec3::Z).normalize_or(-Vec3::Z);
+            let sel = self.scene.selected.contains(&o.id);
+            let col = if sel {
+                [1.0, 0.6, 0.15, 0.95]
+            } else {
+                [0.1, 0.1, 0.1, 0.6]
+            };
+            match &o.kind {
+                ObjectKind::Mesh => {}
+                ObjectKind::Light(l) => match l.kind {
+                    LightKind::Point => {}
+                    LightKind::Sun | LightKind::Area => overlay.line(p, p + dir * 2.0, col),
+                    LightKind::Spot => {
+                        let len = 2.5;
+                        let r = len * (l.spot_angle.to_radians() * 0.5).tan();
+                        let x = m.transform_vector3(Vec3::X).normalize_or(Vec3::X);
+                        let y = m.transform_vector3(Vec3::Y).normalize_or(Vec3::Y);
+                        let c = p + dir * len;
+                        let mut prev = c + x * r;
+                        for i in 1..=24 {
+                            let t = i as f32 / 24.0 * std::f32::consts::TAU;
+                            let q = c + (x * t.cos() + y * t.sin()) * r;
+                            overlay.line(prev, q, col);
+                            if i % 6 == 0 {
+                                overlay.line(p, q, col);
+                            }
+                            prev = q;
+                        }
+                    }
+                },
+                ObjectKind::Camera(c) => {
+                    let v = crate::raytrace::camera_view(m, c.fov);
+                    let aspect = self.render_settings.width as f32
+                        / self.render_settings.height.max(1) as f32;
+                    let h = (v.fov_y * 0.5).tan() * 1.2;
+                    let w = h * aspect;
+                    let right = v.forward.cross(v.up).normalize_or(Vec3::X);
+                    let up = right.cross(v.forward);
+                    let base = v.eye + v.forward * 1.2;
+                    let k = [
+                        base + right * w + up * h,
+                        base - right * w + up * h,
+                        base - right * w - up * h,
+                        base + right * w - up * h,
+                    ];
+                    for i in 0..4 {
+                        overlay.line(v.eye, k[i], col);
+                        overlay.line(k[i], k[(i + 1) % 4], col);
+                    }
+                    // A small triangle marks "up".
+                    overlay.line(
+                        base + up * (h * 1.1) - right * (w * 0.3),
+                        base + up * (h * 1.4),
+                        col,
+                    );
+                    overlay.line(
+                        base + up * (h * 1.1) + right * (w * 0.3),
+                        base + up * (h * 1.4),
+                        col,
+                    );
+                }
+            }
+        }
         if let Some(id) = editing {
             if let Some(o) = self.scene.get(id) {
                 let m = o.transform.matrix();
@@ -5683,6 +6223,7 @@ impl eframe::App for PolyforgeApp {
         });
         self.floating_toolbar(&ctx, viewport_rect);
         self.last_op_panel(&ctx, viewport_rect);
+        self.render_window(&ctx);
         self.help_windows(&ctx);
         self.esp.tick(&ctx);
         self.esp.window(&ctx);

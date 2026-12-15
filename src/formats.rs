@@ -19,7 +19,7 @@ pub type Imported = (String, Mesh, Transform, Option<Material>);
 pub fn write_stl(scene: &Scene, only_selected: bool) -> Vec<u8> {
     let mut tris: Vec<[Vec3; 3]> = Vec::new();
     for o in &scene.objects {
-        if !o.visible || (only_selected && !scene.selected.contains(&o.id)) {
+        if !o.visible || !o.is_mesh() || (only_selected && !scene.selected.contains(&o.id)) {
             continue;
         }
         let m = o.transform.matrix();
@@ -142,7 +142,7 @@ pub fn write_glb(scene: &Scene, only_selected: bool) -> Vec<u8> {
         views.len() - 1
     };
     for o in &scene.objects {
-        if !o.visible || (only_selected && !scene.selected.contains(&o.id)) {
+        if !o.visible || !o.is_mesh() || (only_selected && !scene.selected.contains(&o.id)) {
             continue;
         }
         let mesh = o.evaluated_mesh();

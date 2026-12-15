@@ -12,6 +12,7 @@ mod meshops;
 mod modifiers;
 mod net;
 mod pen;
+mod raytrace;
 mod render;
 mod scene;
 mod sculpt;
