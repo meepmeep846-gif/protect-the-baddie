@@ -125,11 +125,15 @@ pub struct TexRef {
     pub id: u64,
     pub rev: u64,
     pub image: Arc<crate::texture::Image>,
+    /// When only part of the image changed since revision `since`: that revision and the
+    /// changed texels `[x0, y0, x1, y1]` (ends exclusive). Lets painting upload just that part.
+    pub dirty: Option<(u64, [u32; 4])>,
 }
 
 struct GpuTexture {
     tex: glow::Texture,
     rev: u64,
+    size: (u32, u32),
     used: bool,
 }
 
@@ -713,7 +717,42 @@ impl Renderer {
                 return;
             }
         }
+        let img = &t.image;
+        // Only a part changed since what the GPU holds: send just those rows and columns.
+        let partial = match (self.textures.get(&t.id), t.dirty) {
+            (Some(g), Some((since, r))) if g.rev == since && g.size == (img.w, img.h) => {
+                let ok = r[0] < r[2] && r[1] < r[3] && r[2] <= img.w && r[3] <= img.h;
+                ok.then_some((g.tex, r))
+            }
+            _ => None,
+        };
         unsafe {
+            if let Some((tex, r)) = partial {
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+                gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, img.w as i32);
+                let start = ((r[1] * img.w + r[0]) * 4) as usize;
+                gl.tex_sub_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    r[0] as i32,
+                    r[1] as i32,
+                    (r[2] - r[0]) as i32,
+                    (r[3] - r[1]) as i32,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(Some(&img.rgba[start..])),
+                );
+                gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+                gl.generate_mipmap(glow::TEXTURE_2D);
+                gl.bind_texture(glow::TEXTURE_2D, None);
+                if let Some(g) = self.textures.get_mut(&t.id) {
+                    g.rev = t.rev;
+                    g.used = true;
+                }
+                return;
+            }
             let tex = match self.textures.get(&t.id) {
                 Some(g) => g.tex,
                 None => gl.create_texture().unwrap(),
@@ -721,7 +760,6 @@ impl Renderer {
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
-            let img = &t.image;
             gl.tex_image_2d(
                 glow::TEXTURE_2D,
                 0,
@@ -745,6 +783,7 @@ impl Renderer {
                 GpuTexture {
                     tex,
                     rev: t.rev,
+                    size: (img.w, img.h),
                     used: true,
                 },
             );

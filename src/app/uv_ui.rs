@@ -25,6 +25,8 @@ pub struct UvState {
     guard: Option<(u64, Mesh)>,
     /// egui copies of scene textures: id -> (rev, handle).
     thumbs: HashMap<u64, (u64, egui::TextureHandle)>,
+    /// A thumbnail was left as it was during a stroke: draw once more after the stroke.
+    pub thumb_stale: bool,
     zoom: f32,
     pan: EVec2,
     /// Moving UVs in the editor: the last pointer position.
@@ -41,6 +43,7 @@ impl Default for UvState {
             image_target: None,
             guard: None,
             thumbs: HashMap::new(),
+            thumb_stale: false,
             zoom: 0.9,
             pan: EVec2::ZERO,
             drag_from: None,
@@ -172,11 +175,23 @@ impl PolyforgeApp {
         }
     }
 
-    /// An egui texture for a scene texture (made again when its pixels change).
-    fn tex_handle(&mut self, ctx: &egui::Context, id: u64) -> Option<egui::TextureHandle> {
+    /// An egui texture for a scene texture (made again when its pixels change). With `live`
+    /// false it is not remade in the middle of a paint stroke: converting and uploading the
+    /// whole image every frame just for a thumbnail made painting stutter. It catches up as
+    /// soon as the stroke ends.
+    fn tex_handle(
+        &mut self,
+        ctx: &egui::Context,
+        id: u64,
+        live: bool,
+    ) -> Option<egui::TextureHandle> {
         let t = self.scene.texture(Some(id))?;
         if let Some((rev, h)) = self.uv.thumbs.get(&id) {
             if *rev == t.rev {
+                return Some(h.clone());
+            }
+            if !live && self.stroke.is_some() {
+                self.uv.thumb_stale = true;
                 return Some(h.clone());
             }
         }
@@ -266,7 +281,7 @@ impl PolyforgeApp {
                 .map(|t| format!("{} · {}×{}", t.name, t.image.w, t.image.h))
                 .unwrap_or_default();
             ui.horizontal(|ui| {
-                if let Some(h) = self.tex_handle(ui.ctx(), tid) {
+                if let Some(h) = self.tex_handle(ui.ctx(), tid, false) {
                     ui.add(egui::Image::new(&h).fit_to_exact_size(EVec2::splat(56.0)));
                 }
                 ui.vertical(|ui| {
@@ -504,7 +519,7 @@ impl PolyforgeApp {
         );
 
         // The image (or a plain square), repeated faintly around for tiling textures.
-        match tex.and_then(|t| self.tex_handle(ui.ctx(), t)) {
+        match tex.and_then(|t| self.tex_handle(ui.ctx(), t, true)) {
             Some(h) => {
                 let around = square.expand(size);
                 painter.image(

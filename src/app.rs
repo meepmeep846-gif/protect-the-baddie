@@ -6878,10 +6878,12 @@ impl PolyforgeApp {
                     id: t.id,
                     rev: t.rev,
                     image: t.image.clone(),
+                    dirty: self.paint.dirty_for(t),
                 }),
                 weights,
             });
         }
+        self.paint.frame_drawn();
         // Drop cache entries for deleted objects.
         let live: HashSet<u64> = self.scene.objects.iter().map(|o| o.id).collect();
         self.cache.retain(|id, _| live.contains(id));
@@ -7694,6 +7696,8 @@ impl eframe::App for PolyforgeApp {
         self.esp.window(&ctx);
 
         if self.drag.is_some() || self.stroke.is_some() {
+            ctx.request_repaint();
+        } else if std::mem::take(&mut self.uv.thumb_stale) {
             ctx.request_repaint();
         }
         // Anything in progress may be changing the scene: let the next autosave run.
