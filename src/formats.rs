@@ -132,6 +132,7 @@ pub fn write_glb(scene: &Scene, only_selected: bool) -> Vec<u8> {
         "children": [],
     })];
     let mut children = Vec::new();
+    let mut node_of: std::collections::HashMap<u64, usize> = Default::default();
     let mut add_view = |bin: &mut Vec<u8>, data: &[u8], target: u32| {
         pad4(bin, 0);
         let offset = bin.len();
@@ -215,8 +216,65 @@ pub fn write_glb(scene: &Scene, only_selected: bool) -> Vec<u8> {
             "scale": t.scale.to_array(),
         }));
         children.push(nodes.len() - 1);
+        node_of.insert(o.id, nodes.len() - 1);
     }
     nodes[0]["children"] = json!(children);
+    // Animation: every frame of the timeline, baked to world transforms.
+    let mut channels = Vec::new();
+    let mut samplers = Vec::new();
+    let baked = bake_animation(scene, &node_of.keys().copied().collect::<Vec<_>>());
+    if !baked.is_empty() {
+        let tl = &scene.timeline;
+        let times: Vec<f32> = (tl.start..=tl.end)
+            .map(|f| (f - tl.start) as f32 / tl.fps.max(1.0))
+            .collect();
+        let tv = add_view(&mut bin, bytemuck::cast_slice(&times), 0);
+        let time_acc = accessors.len();
+        accessors.push(json!({
+            "bufferView": tv, "componentType": 5126, "count": times.len(), "type": "SCALAR",
+            "min": [times[0]], "max": [*times.last().unwrap()],
+        }));
+        for (id, poses) in baked {
+            let Some(&node) = node_of.get(&id) else {
+                continue;
+            };
+            let tracks: [(&str, &str, Vec<f32>); 3] = [
+                (
+                    "translation",
+                    "VEC3",
+                    poses.iter().flat_map(|t| t.location.to_array()).collect(),
+                ),
+                (
+                    "rotation",
+                    "VEC4",
+                    poses.iter().flat_map(|t| t.rotation.to_array()).collect(),
+                ),
+                (
+                    "scale",
+                    "VEC3",
+                    poses.iter().flat_map(|t| t.scale.to_array()).collect(),
+                ),
+            ];
+            for (path, ty, data) in tracks {
+                let v = add_view(&mut bin, bytemuck::cast_slice(&data), 0);
+                accessors.push(json!({
+                    "bufferView": v, "componentType": 5126, "count": poses.len(), "type": ty,
+                }));
+                samplers.push(json!({
+                    "input": time_acc, "output": accessors.len() - 1, "interpolation": "LINEAR",
+                }));
+                channels.push(json!({
+                    "sampler": samplers.len() - 1, "target": {"node": node, "path": path},
+                }));
+            }
+        }
+    }
+    // Animation buffer views carry no target.
+    for v in views.iter_mut() {
+        if v["target"] == json!(0) {
+            v.as_object_mut().unwrap().remove("target");
+        }
+    }
     pad4(&mut bin, 0);
     let doc = json!({
         "asset": {"version": "2.0", "generator": "Polyforge"},
@@ -229,6 +287,11 @@ pub fn write_glb(scene: &Scene, only_selected: bool) -> Vec<u8> {
         "bufferViews": views,
         "buffers": [{"byteLength": bin.len()}],
     });
+    let mut doc = doc;
+    if !channels.is_empty() {
+        doc["animations"] =
+            json!([{"name": "Animation", "channels": channels, "samplers": samplers}]);
+    }
     let mut js = serde_json::to_vec(&doc).unwrap_or_default();
     pad4(&mut js, b' ');
     let total = 12 + 8 + js.len() + 8 + bin.len();
@@ -243,6 +306,118 @@ pub fn write_glb(scene: &Scene, only_selected: bool) -> Vec<u8> {
     out.extend_from_slice(b"BIN\0");
     out.extend_from_slice(&bin);
     out
+}
+
+/// World transforms of `ids` at every timeline frame, for the objects that move.
+pub fn bake_animation(scene: &Scene, ids: &[u64]) -> Vec<(u64, Vec<Transform>)> {
+    if !scene.objects.iter().any(|o| !o.keys.is_empty()) {
+        return Vec::new();
+    }
+    let mut s = scene.clone();
+    let mut prev = std::collections::HashMap::new();
+    let mut tracks: Vec<(u64, Vec<Transform>)> = ids.iter().map(|&id| (id, Vec::new())).collect();
+    let (start, end) = (s.timeline.start, s.timeline.end.max(s.timeline.start));
+    for f in start..=end {
+        s.timeline.frame = f as f32;
+        let from_local = s.apply_animation();
+        prev.clear();
+        s.sync_hierarchy(&mut prev, &from_local);
+        for (id, poses) in &mut tracks {
+            if let Some(o) = s.get(*id) {
+                poses.push(o.transform.clone());
+            }
+        }
+    }
+    tracks.retain(|(_, poses)| {
+        poses
+            .windows(2)
+            .any(|w| !w[0].matrix().abs_diff_eq(w[1].matrix(), 1e-6))
+    });
+    tracks
+}
+
+// ----------------------------------------------------------------------
+// ZIP (stored, no compression) for image sequences
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut table = [0u32; 256];
+    for (i, t) in table.iter_mut().enumerate() {
+        let mut c = i as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+        }
+        *t = c;
+    }
+    let mut crc = !0u32;
+    for &b in data {
+        crc = table[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
+    }
+    !crc
+}
+
+/// A ZIP archive holding `files` (name, bytes) uncompressed.
+pub fn write_zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in files {
+        let crc = crc32(data);
+        let offset = out.len() as u32;
+        let header = |sig: u32, central: bool| {
+            let mut h = Vec::new();
+            h.extend_from_slice(&sig.to_le_bytes());
+            if central {
+                h.extend_from_slice(&20u16.to_le_bytes()); // made by
+            }
+            h.extend_from_slice(&20u16.to_le_bytes()); // needed
+            h.extend_from_slice(&0u16.to_le_bytes()); // flags
+            h.extend_from_slice(&0u16.to_le_bytes()); // stored
+            h.extend_from_slice(&0u16.to_le_bytes()); // time
+            h.extend_from_slice(&0x21u16.to_le_bytes()); // date 1980-01-01
+            h.extend_from_slice(&crc.to_le_bytes());
+            h.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            h.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            h.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            h.extend_from_slice(&0u16.to_le_bytes()); // extra
+            if central {
+                h.extend_from_slice(&[0; 8]); // comment, disk, attributes
+                h.extend_from_slice(&0u32.to_le_bytes()); // external attributes
+                h.extend_from_slice(&offset.to_le_bytes());
+            }
+            h.extend_from_slice(name.as_bytes());
+            h
+        };
+        out.extend(header(0x0403_4b50, false));
+        out.extend_from_slice(data);
+        central.extend(header(0x0201_4b50, true));
+    }
+    let cd_offset = out.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+/// An 8-bit RGBA PNG.
+pub fn write_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut bytes, width, height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        if let Ok(mut w) = enc.write_header() {
+            let _ = w.write_image_data(rgba);
+        }
+    }
+    bytes
 }
 
 // ----------------------------------------------------------------------
@@ -591,6 +766,51 @@ mod tests {
             assert!(d.length() < 1e-4, "{d:?}");
         }
         assert!((mat.as_ref().unwrap().color[0] - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn glb_carries_animation_of_parent_and_child() {
+        let mut s = scene();
+        let parent = s.objects[0].id;
+        let child = s.add("Child", Mesh::cube(0.5), Transform::default());
+        s.set_parent(parent, &[child]);
+        s.timeline.start = 1;
+        s.timeline.end = 11;
+        let keys = &mut s.get_mut(parent).unwrap().keys;
+        crate::anim::insert(keys, 1, Transform::default(), crate::anim::Interp::Linear);
+        let moved = Transform {
+            location: Vec3::new(10.0, 0.0, 0.0),
+            ..Default::default()
+        };
+        crate::anim::insert(keys, 11, moved, crate::anim::Interp::Linear);
+        let baked = bake_animation(&s, &[parent, child]);
+        assert_eq!(baked.len(), 2, "the child follows its parent");
+        let child_track = &baked.iter().find(|(id, _)| *id == child).unwrap().1;
+        assert_eq!(child_track.len(), 11);
+        assert!((child_track[10].location.x - child_track[0].location.x - 10.0).abs() < 1e-3);
+        let bytes = write_glb(&s, false);
+        let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let doc: Value = serde_json::from_slice(&bytes[20..20 + len]).unwrap();
+        assert_eq!(
+            doc["animations"][0]["channels"].as_array().unwrap().len(),
+            6
+        );
+        assert!(read_gltf(&bytes).is_ok());
+    }
+
+    #[test]
+    fn zip_has_the_standard_layout() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        let z = write_zip(&[
+            ("a.txt".into(), b"hi".to_vec()),
+            ("b.txt".into(), vec![1, 2, 3]),
+        ]);
+        assert_eq!(&z[..4], b"PK\x03\x04");
+        let end = &z[z.len() - 22..];
+        assert_eq!(&end[..4], b"PK\x05\x06");
+        assert_eq!(u16::from_le_bytes([end[10], end[11]]), 2);
+        let cd = u32::from_le_bytes(end[16..20].try_into().unwrap()) as usize;
+        assert_eq!(&z[cd..cd + 4], b"PK\x01\x02");
     }
 
     #[test]

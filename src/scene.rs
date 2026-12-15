@@ -1,9 +1,10 @@
 //! Scene graph: a flat list of mesh objects with transforms, materials and modifiers.
 
+use crate::anim::{Key, Timeline};
 use crate::mesh::Mesh;
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Transform {
@@ -170,6 +171,18 @@ pub struct Object {
     pub modifiers: Modifiers,
     #[serde(default)]
     pub kind: ObjectKind,
+    /// Animation keys (relative to the parent when there is one).
+    #[serde(default)]
+    pub keys: Vec<Key>,
+    /// The object this one follows.
+    #[serde(default)]
+    pub parent: Option<u64>,
+    /// Transform relative to the parent (kept in step by `Scene::sync_hierarchy`).
+    #[serde(default)]
+    pub local: Transform,
+    /// The collection (folder in the Outliner) it belongs to; empty = the scene itself.
+    #[serde(default)]
+    pub collection: String,
 }
 
 fn yes() -> bool {
@@ -223,6 +236,11 @@ pub struct Scene {
     pub selected: HashSet<u64>,
     /// The active object (last selected; the one edited in Edit Mode).
     pub active: Option<u64>,
+    #[serde(default)]
+    pub timeline: Timeline,
+    /// Collection names in Outliner order (including empty ones).
+    #[serde(default)]
+    pub collections: Vec<String>,
 }
 
 impl Scene {
@@ -254,6 +272,10 @@ impl Scene {
             visible: true,
             modifiers: Modifiers::default(),
             kind: ObjectKind::Mesh,
+            keys: Vec::new(),
+            parent: None,
+            local: Transform::default(),
+            collection: String::new(),
         });
         id
     }
@@ -337,10 +359,159 @@ impl Scene {
     pub fn delete_selected(&mut self) {
         let sel = self.selected.clone();
         self.objects.retain(|o| !sel.contains(&o.id));
+        for o in &mut self.objects {
+            if o.parent.is_some_and(|p| sel.contains(&p)) {
+                o.parent = None;
+            }
+        }
         self.selected.clear();
         if self.active.is_some_and(|a| sel.contains(&a)) {
             self.active = None;
         }
+    }
+
+    /// Objects ordered so that every parent comes before its children.
+    pub fn hierarchy_order(&self) -> Vec<usize> {
+        let index: HashMap<u64, usize> = self
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(i, o)| (o.id, i))
+            .collect();
+        let depth = |mut i: usize| {
+            let mut d = 0;
+            while let Some(&p) = self.objects[i].parent.as_ref().and_then(|p| index.get(p)) {
+                d += 1;
+                i = p;
+                if d > self.objects.len() {
+                    break;
+                }
+            }
+            d
+        };
+        let mut order: Vec<(usize, usize)> =
+            (0..self.objects.len()).map(|i| (depth(i), i)).collect();
+        order.sort();
+        order.into_iter().map(|(_, i)| i).collect()
+    }
+
+    /// Would making `parent` the parent of `child` create a loop?
+    pub fn is_descendant(&self, maybe_child: u64, of: u64) -> bool {
+        let mut cur = Some(maybe_child);
+        let mut steps = 0;
+        while let Some(id) = cur {
+            if id == of {
+                return true;
+            }
+            cur = self.get(id).and_then(|o| o.parent);
+            steps += 1;
+            if steps > self.objects.len() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Children follow their parents. `prev` holds each object's transform at the last
+    /// call: an object whose parent moved is carried along; one that was moved itself
+    /// gets a new offset from its parent. Objects in `from_local` take their transform
+    /// from their (animated) local transform.
+    pub fn sync_hierarchy(&mut self, prev: &mut HashMap<u64, Mat4>, from_local: &HashSet<u64>) {
+        let ids: HashSet<u64> = self.objects.iter().map(|o| o.id).collect();
+        for o in &mut self.objects {
+            if o.parent.is_some_and(|p| !ids.contains(&p) || p == o.id) {
+                o.parent = None;
+            }
+        }
+        let mut moved: HashSet<u64> = HashSet::new();
+        let mut world: HashMap<u64, Mat4> = HashMap::new();
+        for i in self.hierarchy_order() {
+            let o = &self.objects[i];
+            let m = o.transform.matrix();
+            let self_moved = prev.get(&o.id).is_none_or(|p| !p.abs_diff_eq(m, 1e-5));
+            if let Some(pid) = o.parent {
+                let pw = world.get(&pid).copied().unwrap_or(Mat4::IDENTITY);
+                if moved.contains(&pid) || from_local.contains(&o.id) {
+                    let w = pw * o.local.matrix();
+                    let (s, r, t) = w.to_scale_rotation_translation();
+                    let o = &mut self.objects[i];
+                    o.transform = Transform {
+                        location: t,
+                        rotation: r.normalize(),
+                        scale: s,
+                    };
+                    moved.insert(o.id);
+                } else if self_moved {
+                    let (s, r, t) = (pw.inverse() * m).to_scale_rotation_translation();
+                    let o = &mut self.objects[i];
+                    o.local = Transform {
+                        location: t,
+                        rotation: r.normalize(),
+                        scale: s,
+                    };
+                    moved.insert(o.id);
+                }
+            } else if self_moved {
+                moved.insert(o.id);
+            }
+            let o = &self.objects[i];
+            world.insert(o.id, o.transform.matrix());
+        }
+        prev.clear();
+        prev.extend(world);
+    }
+
+    /// Makes `parent` the parent of the selected objects (keeping where they are).
+    pub fn set_parent(&mut self, parent: u64, children: &[u64]) -> usize {
+        let pw = self.get(parent).map(|o| o.transform.matrix());
+        let Some(pw) = pw else { return 0 };
+        let inv = pw.inverse();
+        let mut n = 0;
+        for &c in children {
+            if c == parent || self.is_descendant(parent, c) {
+                continue;
+            }
+            if let Some(o) = self.get_mut(c) {
+                let (s, r, t) = (inv * o.transform.matrix()).to_scale_rotation_translation();
+                o.parent = Some(parent);
+                o.local = Transform {
+                    location: t,
+                    rotation: r.normalize(),
+                    scale: s,
+                };
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Sets every keyed object to its pose at the timeline's frame. Returns the ids
+    /// whose local (parent-relative) transform changed, for `sync_hierarchy`.
+    pub fn apply_animation(&mut self) -> HashSet<u64> {
+        let frame = self.timeline.frame;
+        let mut from_local = HashSet::new();
+        for o in &mut self.objects {
+            if let Some(t) = crate::anim::sample(&o.keys, frame) {
+                if o.parent.is_some() {
+                    o.local = t;
+                    from_local.insert(o.id);
+                } else {
+                    o.transform = t;
+                }
+            }
+        }
+        from_local
+    }
+
+    /// Collection names: the listed ones, then any others objects use.
+    pub fn collection_names(&self) -> Vec<String> {
+        let mut names = self.collections.clone();
+        for o in &self.objects {
+            if !o.collection.is_empty() && !names.contains(&o.collection) {
+                names.push(o.collection.clone());
+            }
+        }
+        names
     }
 
     /// Joins all selected objects into the active one.
@@ -415,5 +586,44 @@ fn camera_mesh() -> Mesh {
             vec![5, 6, 7],
             vec![7, 6, 5],
         ],
+    }
+}
+
+#[cfg(test)]
+mod hierarchy_tests {
+    use super::*;
+
+    #[test]
+    fn children_follow_and_keep_their_own_moves() {
+        let mut s = Scene::default();
+        let p = s.add("Parent", Mesh::cube(1.0), Transform::default());
+        let c = s.add(
+            "Child",
+            Mesh::cube(1.0),
+            Transform {
+                location: Vec3::new(2.0, 0.0, 0.0),
+                ..Default::default()
+            },
+        );
+        assert_eq!(s.set_parent(p, &[c]), 1);
+        assert_eq!(s.set_parent(c, &[p]), 0, "no loops");
+        let mut prev = HashMap::new();
+        s.sync_hierarchy(&mut prev, &HashSet::new());
+        // Turning the parent carries the child round.
+        s.get_mut(p).unwrap().transform.rotation =
+            Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        s.sync_hierarchy(&mut prev, &HashSet::new());
+        let l = s.get(c).unwrap().transform.location;
+        assert!((l - Vec3::new(0.0, 2.0, 0.0)).length() < 1e-4, "{l:?}");
+        // Moving the child itself changes its offset, not its parent.
+        s.get_mut(c).unwrap().transform.location = Vec3::new(0.0, 5.0, 0.0);
+        s.sync_hierarchy(&mut prev, &HashSet::new());
+        assert!((s.get(c).unwrap().local.location - Vec3::new(5.0, 0.0, 0.0)).length() < 1e-4);
+        assert_eq!(s.get(p).unwrap().transform.location, Vec3::ZERO);
+        assert_eq!(s.hierarchy_order()[0], 0);
+        // Deleting the parent frees the child.
+        s.select_only(p);
+        s.delete_selected();
+        assert_eq!(s.get(c).unwrap().parent, None);
     }
 }
