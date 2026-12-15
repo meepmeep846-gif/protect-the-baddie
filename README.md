@@ -32,6 +32,10 @@ It runs in **Safari on iPad** (no App Store, no Mac, no fees) and also as a desk
 - **Lights, cameras and rendering**: point, sun, spot and area lights with color and power; cameras with
   field of view and "look through"; Render Image (F12) is a path tracer with soft shadows, reflections,
   bounced light, world light, exposure and transparent background, saved as PNG
+- **Animation**: keyframes for location, rotation and scale with a timeline (play, scrub, jump between keys,
+  auto-key, smooth / linear / constant motion); render the animation to PNG frames or export it in glTF
+- **Parents and collections**: children follow their parent (Ctrl+P / Alt+P); collections group objects in
+  the Outliner, which also shows the hierarchy
 - **"Adjust last operation" panel**: tweak extrude distance, primitive size/segments, array count… after the fact
 - **Materials**: base color, roughness, metallic; flat or smooth shading
 - **Viewport**: orbit / pan / zoom, axis navigation ball, perspective / orthographic, floor grid,
@@ -178,6 +182,7 @@ cargo test
 | `src/meshops.rs` | Bevel, loop cut, edge loops / rings, bridge, bisect and knife |
 | `src/csg.rs` | Boolean operations (BSP tree) |
 | `src/modifiers.rs` | The modifier stack (Array, Bevel, Displace, Screw, Simple Deform, …) |
+| `src/anim.rs` | Keyframes, interpolation and the timeline |
 | `src/raytrace.rs` | Render Image: BVH path tracer with lights, shadows and reflections |
 | `src/formats.rs` | STL and glTF / GLB import and export |
 | `src/scene.rs` | Objects, transforms, materials, modifiers |

@@ -1,5 +1,6 @@
 //! Polyforge — a free, touch-friendly 3D modeling app.
 
+mod anim;
 mod app;
 mod camera;
 mod csg;

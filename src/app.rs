@@ -7,6 +7,7 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2 as EVec2};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
+use crate::anim::{self, Interp};
 use crate::camera::{Camera, ViewInfo};
 use crate::csg::BoolOp;
 use crate::io::{self, Inbox};
@@ -339,6 +340,10 @@ pub struct ViewSettings {
     /// Edit Mode: moving vertices also pulls their neighbours within `prop_radius`.
     pub proportional: bool,
     pub prop_radius: f32,
+    /// The animation timeline at the bottom.
+    pub show_timeline: bool,
+    /// Moving an object adds a key at the current frame.
+    pub auto_key: bool,
 }
 
 impl Default for ViewSettings {
@@ -357,6 +362,8 @@ impl Default for ViewSettings {
             focus_selected: true,
             proportional: false,
             prop_radius: 1.0,
+            show_timeline: true,
+            auto_key: false,
         }
     }
 }
@@ -566,6 +573,13 @@ pub struct PolyforgeApp {
     render_tex: Option<egui::TextureHandle>,
     render_budget: usize,
     render_shown_at: f64,
+    /// Rendering every frame of the timeline: (next frame, finished PNGs, frame to go back to).
+    anim_render: Option<(i32, Vec<(String, Vec<u8>)>, f32)>,
+    /// Object transforms at the last hierarchy sync (to tell who moved).
+    hier_prev: HashMap<u64, Mat4>,
+    playing: bool,
+    /// Collection being renamed: (old name, text).
+    coll_rename: Option<(String, String)>,
     // --- Autosave bookkeeping
     edit_counter: u64,
     last_saved: Option<(u64, String)>,
@@ -765,6 +779,10 @@ impl PolyforgeApp {
             render_tex: None,
             render_budget: 1500,
             render_shown_at: 0.0,
+            anim_render: None,
+            hier_prev: HashMap::new(),
+            playing: false,
+            coll_rename: None,
             edit_counter: 0,
             last_saved: None,
             scene_inbox: Default::default(),
@@ -1297,6 +1315,544 @@ impl PolyforgeApp {
     }
 
     // ------------------------------------------------------------------
+    // Animation, parenting and collections
+
+    /// Plays the timeline and keeps children with their parents.
+    fn step_animation(&mut self, ctx: &egui::Context) {
+        let mut from_local = HashSet::new();
+        if self.playing {
+            let dt = ctx.input(|i| i.stable_dt).min(0.1);
+            let tl = &mut self.scene.timeline;
+            tl.frame += dt * tl.fps.max(1.0);
+            if tl.frame >= tl.end as f32 + 1.0 {
+                tl.frame = tl.start as f32;
+            }
+            from_local = self.scene.apply_animation();
+            ctx.request_repaint();
+        }
+        self.scene.sync_hierarchy(&mut self.hier_prev, &from_local);
+    }
+
+    fn set_frame(&mut self, frame: f32) {
+        self.scene.timeline.frame = frame.round();
+        let from_local = self.scene.apply_animation();
+        self.scene.sync_hierarchy(&mut self.hier_prev, &from_local);
+    }
+
+    fn toggle_play(&mut self) {
+        self.playing = !self.playing;
+        if !self.playing {
+            let f = self.scene.timeline.frame;
+            self.set_frame(f);
+        } else if self.scene.timeline.current() >= self.scene.timeline.end {
+            self.scene.timeline.frame = self.scene.timeline.start as f32;
+        }
+        self.status = if self.playing { "Playing" } else { "Paused" }.into();
+    }
+
+    /// Ids the key buttons act on: the selected objects, in Object Mode.
+    fn key_targets(&self) -> Vec<u64> {
+        self.scene
+            .objects
+            .iter()
+            .filter(|o| self.scene.selected.contains(&o.id))
+            .map(|o| o.id)
+            .collect()
+    }
+
+    /// Adds keys for the selected objects without an undo step (after a move).
+    fn key_selected(&mut self) {
+        let frame = self.scene.timeline.current();
+        for id in self.key_targets() {
+            if let Some(o) = self.scene.get_mut(id) {
+                let t = if o.parent.is_some() {
+                    o.local.clone()
+                } else {
+                    o.transform.clone()
+                };
+                anim::insert(&mut o.keys, frame, t, Interp::Bezier);
+            }
+        }
+    }
+
+    fn insert_keys(&mut self) {
+        let n = self.key_targets().len();
+        if n == 0 {
+            self.status = "Select an object to animate first.".into();
+            return;
+        }
+        // The parent offset must be current before keying a child.
+        self.scene
+            .sync_hierarchy(&mut self.hier_prev, &HashSet::new());
+        self.push_undo();
+        self.key_selected();
+        self.status = format!(
+            "Key added at frame {} ({n} object{})",
+            self.scene.timeline.current(),
+            if n == 1 { "" } else { "s" }
+        );
+    }
+
+    fn delete_keys(&mut self) {
+        let frame = self.scene.timeline.current();
+        let ids = self.key_targets();
+        let has = ids.iter().any(|&id| {
+            self.scene
+                .get(id)
+                .is_some_and(|o| o.keys.iter().any(|k| k.frame == frame))
+        });
+        if !has {
+            self.status = format!("No key at frame {frame}");
+            return;
+        }
+        self.object_edit(&format!("Key at frame {frame} deleted"), |s| {
+            for id in ids {
+                if let Some(o) = s.get_mut(id) {
+                    anim::delete(&mut o.keys, frame);
+                }
+            }
+        });
+    }
+
+    fn clear_keys(&mut self) {
+        let ids = self.key_targets();
+        self.object_edit("Animation cleared", |s| {
+            for id in ids {
+                if let Some(o) = s.get_mut(id) {
+                    o.keys.clear();
+                }
+            }
+        });
+    }
+
+    fn set_key_interp(&mut self, interp: Interp) {
+        let ids = self.key_targets();
+        self.object_edit(&format!("Keys set to {}", interp.label()), |s| {
+            for id in ids {
+                if let Some(o) = s.get_mut(id) {
+                    for k in &mut o.keys {
+                        k.interp = interp;
+                    }
+                }
+            }
+        });
+    }
+
+    /// Frames that have keys (of the selected objects, or of all if none is keyed).
+    fn key_frames(&self) -> Vec<i32> {
+        let mut frames: Vec<i32> = self
+            .scene
+            .objects
+            .iter()
+            .filter(|o| self.scene.selected.contains(&o.id))
+            .flat_map(|o| o.keys.iter().map(|k| k.frame))
+            .collect();
+        if frames.is_empty() {
+            frames = self
+                .scene
+                .objects
+                .iter()
+                .flat_map(|o| o.keys.iter().map(|k| k.frame))
+                .collect();
+        }
+        frames.sort_unstable();
+        frames.dedup();
+        frames
+    }
+
+    fn jump_key(&mut self, dir: i32) {
+        let cur = self.scene.timeline.current();
+        let frames = self.key_frames();
+        let next = if dir > 0 {
+            frames.into_iter().find(|&f| f > cur)
+        } else {
+            frames.into_iter().rev().find(|&f| f < cur)
+        };
+        match next {
+            Some(f) => self.set_frame(f as f32),
+            None => self.status = "No more keys that way".into(),
+        }
+    }
+
+    fn timeline_panel(&mut self, ui: &mut egui::Ui) {
+        let small = EVec2::new(34.0, 28.0);
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            let tl = self.scene.timeline.clone();
+            if ui
+                .add(egui::Button::new("⏮").min_size(small))
+                .on_hover_text("First frame (Shift+←)")
+                .clicked()
+            {
+                self.set_frame(tl.start as f32);
+            }
+            if ui
+                .add(egui::Button::new("◀◆").min_size(small))
+                .on_hover_text("Previous key (↓)")
+                .clicked()
+            {
+                self.jump_key(-1);
+            }
+            let play = if self.playing { "⏸" } else { "▶" };
+            if ui
+                .add(egui::Button::selectable(self.playing, play).min_size(EVec2::new(44.0, 28.0)))
+                .on_hover_text("Play / pause (Space)")
+                .clicked()
+            {
+                self.toggle_play();
+            }
+            if ui
+                .add(egui::Button::new("◆▶").min_size(small))
+                .on_hover_text("Next key (↑)")
+                .clicked()
+            {
+                self.jump_key(1);
+            }
+            if ui
+                .add(egui::Button::new("⏭").min_size(small))
+                .on_hover_text("Last frame (Shift+→)")
+                .clicked()
+            {
+                self.set_frame(tl.end as f32);
+            }
+            let mut f = tl.current();
+            if ui
+                .add(egui::DragValue::new(&mut f).speed(0.3).prefix("Frame "))
+                .changed()
+            {
+                self.set_frame(f as f32);
+            }
+            ui.separator();
+            if ui
+                .add(egui::Button::new("◆ Key").min_size(EVec2::new(0.0, 28.0)))
+                .on_hover_text("Remember where the selected objects are at this frame (I)")
+                .clicked()
+            {
+                self.insert_keys();
+            }
+            if ui
+                .add(egui::Button::new("◇ Delete").min_size(EVec2::new(0.0, 28.0)))
+                .on_hover_text("Delete the key at this frame (Alt+I)")
+                .clicked()
+            {
+                self.delete_keys();
+            }
+            ui.toggle_value(&mut self.settings.auto_key, "● Auto")
+                .on_hover_text("Moving an object adds a key by itself");
+            ui.menu_button("⋯", |ui| {
+                ui.label("Motion between keys");
+                for i in Interp::ALL {
+                    if ui.button(i.label()).clicked() {
+                        self.set_key_interp(i);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui.button("Clear animation of selected").clicked() {
+                    self.clear_keys();
+                    ui.close();
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let tl = &mut self.scene.timeline;
+                ui.add(
+                    egui::DragValue::new(&mut tl.fps)
+                        .range(1.0..=120.0)
+                        .speed(0.2)
+                        .suffix(" fps"),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut tl.end)
+                        .range(tl.start + 1..=100_000)
+                        .prefix("End "),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut tl.start)
+                        .range(-100_000..=tl.end - 1)
+                        .prefix("Start "),
+                );
+            });
+        });
+        // The track: frame ruler, keys and the play head. Tap or drag to scrub.
+        let w = ui.available_width();
+        let (rect, resp) = ui.allocate_exact_size(EVec2::new(w, 30.0), Sense::click_and_drag());
+        let tl = self.scene.timeline.clone();
+        let (a, b) = (tl.start as f32, tl.end.max(tl.start + 1) as f32);
+        let pad = 12.0;
+        let x_of = |f: f32| rect.left() + pad + (f - a) / (b - a) * (rect.width() - 2.0 * pad);
+        if resp.dragged() || resp.clicked() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let f = a + (p.x - rect.left() - pad) / (rect.width() - 2.0 * pad) * (b - a);
+                self.playing = false;
+                self.set_frame(f.clamp(a, b));
+            }
+        }
+        let painter = ui.painter_at(rect);
+        let vis = ui.visuals().clone();
+        painter.rect_filled(rect, 6.0, vis.extreme_bg_color);
+        let span = b - a;
+        let step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000]
+            .into_iter()
+            .find(|&s| (s as f32) / span * rect.width() >= 40.0)
+            .unwrap_or(1000);
+        let mut f = (tl.start as f32 / step as f32).ceil() as i32 * step;
+        while f as f32 <= b {
+            let x = x_of(f as f32);
+            painter.line_segment(
+                [Pos2::new(x, rect.top()), Pos2::new(x, rect.top() + 6.0)],
+                Stroke::new(1.0, vis.weak_text_color()),
+            );
+            painter.text(
+                Pos2::new(x, rect.top() + 7.0),
+                Align2::CENTER_TOP,
+                f.to_string(),
+                FontId::proportional(10.0),
+                vis.weak_text_color(),
+            );
+            f += step;
+        }
+        let diamond = |c: Pos2, r: f32, col: Color32| {
+            egui::Shape::convex_polygon(
+                vec![
+                    Pos2::new(c.x, c.y - r),
+                    Pos2::new(c.x + r, c.y),
+                    Pos2::new(c.x, c.y + r),
+                    Pos2::new(c.x - r, c.y),
+                ],
+                col,
+                Stroke::new(1.0, Color32::from_black_alpha(160)),
+            )
+        };
+        let y = rect.bottom() - 8.0;
+        for o in &self.scene.objects {
+            let sel = self.scene.selected.contains(&o.id);
+            for k in &o.keys {
+                let col = if sel {
+                    Color32::from_rgb(255, 170, 60)
+                } else {
+                    Color32::from_gray(150)
+                };
+                painter.add(diamond(
+                    Pos2::new(x_of(k.frame as f32), y),
+                    if sel { 5.0 } else { 3.5 },
+                    col,
+                ));
+            }
+        }
+        let x = x_of(tl.frame);
+        let accent = Color32::from_rgb(255, 140, 40);
+        painter.line_segment(
+            [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
+            Stroke::new(2.0, accent),
+        );
+        let label = tl.current().to_string();
+        let r = Rect::from_center_size(
+            Pos2::new(x, rect.top() + 8.0),
+            EVec2::new(8.0 + 7.0 * label.len() as f32, 15.0),
+        );
+        painter.rect_filled(r, 4.0, accent);
+        painter.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(11.0),
+            Color32::BLACK,
+        );
+        ui.add_space(2.0);
+    }
+
+    /// Ctrl+P: the active object becomes the parent of the other selected ones.
+    fn parent_set(&mut self) {
+        let Some(parent) = self.scene.active else {
+            self.status = "Select the children, then the parent last.".into();
+            return;
+        };
+        let children: Vec<u64> = self
+            .scene
+            .selected
+            .iter()
+            .copied()
+            .filter(|&id| id != parent)
+            .collect();
+        if children.is_empty() {
+            self.status = "Select the children, then the parent last (Shift-tap).".into();
+            return;
+        }
+        self.scene
+            .sync_hierarchy(&mut self.hier_prev, &HashSet::new());
+        self.push_undo();
+        let n = self.scene.set_parent(parent, &children);
+        let name = self
+            .scene
+            .get(parent)
+            .map(|o| o.name.clone())
+            .unwrap_or_default();
+        self.scene
+            .sync_hierarchy(&mut self.hier_prev, &HashSet::new());
+        self.status = format!("{n} object(s) now follow {name}");
+    }
+
+    /// Alt+P: the selected objects stop following their parent (and stay where they are).
+    fn parent_clear(&mut self) {
+        let ids = self.key_targets();
+        if !ids
+            .iter()
+            .any(|&id| self.scene.get(id).is_some_and(|o| o.parent.is_some()))
+        {
+            self.status = "The selected objects have no parent.".into();
+            return;
+        }
+        self.object_edit("Parent cleared", |s| {
+            for id in ids {
+                if let Some(o) = s.get_mut(id) {
+                    o.parent = None;
+                }
+            }
+        });
+    }
+
+    fn new_collection_name(&self) -> String {
+        let names = self.scene.collection_names();
+        (1..)
+            .map(|i| format!("Collection {i}"))
+            .find(|n| !names.contains(n))
+            .unwrap()
+    }
+
+    /// Moves the selected objects into `name` (empty = out of any collection).
+    fn move_to_collection(&mut self, name: String) {
+        let ids = self.key_targets();
+        if ids.is_empty() {
+            self.status = "Select objects first.".into();
+            return;
+        }
+        let label = if name.is_empty() {
+            "Removed from collection".to_string()
+        } else {
+            format!("Moved to {name}")
+        };
+        self.object_edit(&label, |s| {
+            if !name.is_empty() && !s.collections.contains(&name) {
+                s.collections.push(name.clone());
+            }
+            for id in ids {
+                if let Some(o) = s.get_mut(id) {
+                    o.collection = name.clone();
+                }
+            }
+        });
+    }
+
+    fn collection_menu(&mut self, ui: &mut egui::Ui) {
+        if ui.button("New collection").clicked() {
+            let n = self.new_collection_name();
+            self.move_to_collection(n);
+            ui.close();
+        }
+        for name in self.scene.collection_names() {
+            if ui.button(format!("Move to {name}")).clicked() {
+                self.move_to_collection(name);
+                ui.close();
+            }
+        }
+        if ui.button("Remove from collection").clicked() {
+            self.move_to_collection(String::new());
+            ui.close();
+        }
+    }
+
+    fn relations_panel(&mut self, ui: &mut egui::Ui, id: u64) {
+        let Some(o) = self.scene.get(id) else { return };
+        let parent = o.parent;
+        let collection = o.collection.clone();
+        let parent_name = |s: &Scene, p: Option<u64>| {
+            p.and_then(|p| s.get(p))
+                .map_or("None".to_string(), |o| o.name.clone())
+        };
+        let mut new_parent: Option<Option<u64>> = None;
+        ui.horizontal(|ui| {
+            ui.label("Parent");
+            egui::ComboBox::from_id_salt(("parent", id))
+                .selected_text(parent_name(&self.scene, parent))
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(parent.is_none(), "None").clicked() {
+                        new_parent = Some(None);
+                    }
+                    for o in &self.scene.objects {
+                        if o.id == id || self.scene.is_descendant(o.id, id) {
+                            continue;
+                        }
+                        if ui.selectable_label(parent == Some(o.id), &o.name).clicked() {
+                            new_parent = Some(Some(o.id));
+                        }
+                    }
+                });
+        });
+        let mut new_coll: Option<String> = None;
+        ui.horizontal(|ui| {
+            ui.label("Collection");
+            let shown = if collection.is_empty() {
+                "Scene".to_string()
+            } else {
+                collection.clone()
+            };
+            egui::ComboBox::from_id_salt(("coll", id))
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(collection.is_empty(), "Scene")
+                        .clicked()
+                    {
+                        new_coll = Some(String::new());
+                    }
+                    for n in self.scene.collection_names() {
+                        if ui.selectable_label(collection == n, &n).clicked() {
+                            new_coll = Some(n);
+                        }
+                    }
+                    if ui.button("＋ New collection").clicked() {
+                        new_coll = Some(self.new_collection_name());
+                    }
+                });
+        });
+        let nkeys = self.scene.get(id).map_or(0, |o| o.keys.len());
+        if nkeys > 0 {
+            ui.weak(format!(
+                "Animated: {nkeys} key{}",
+                if nkeys == 1 { "" } else { "s" }
+            ));
+        }
+        if let Some(p) = new_parent {
+            self.scene
+                .sync_hierarchy(&mut self.hier_prev, &HashSet::new());
+            self.push_undo();
+            match p {
+                Some(p) => {
+                    self.scene.set_parent(p, &[id]);
+                }
+                None => {
+                    if let Some(o) = self.scene.get_mut(id) {
+                        o.parent = None;
+                    }
+                }
+            }
+            self.scene
+                .sync_hierarchy(&mut self.hier_prev, &HashSet::new());
+            self.status = "Parent changed".into();
+        }
+        if let Some(name) = new_coll {
+            self.object_edit("Collection changed", |s| {
+                if !name.is_empty() && !s.collections.contains(&name) {
+                    s.collections.push(name.clone());
+                }
+                if let Some(o) = s.get_mut(id) {
+                    o.collection = name;
+                }
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Lights, cameras and rendering
 
     /// A rotation that points local -Z from `from` toward `to` (Z stays up where possible).
@@ -1443,9 +1999,51 @@ impl PolyforgeApp {
         self.status = "Rendering…".into();
     }
 
+    fn start_anim_render(&mut self) {
+        self.playing = false;
+        let back = self.scene.timeline.frame;
+        let start = self.scene.timeline.start;
+        self.anim_render = Some((start, Vec::new(), back));
+        self.set_frame(start as f32);
+        self.start_render();
+        self.status = "Rendering the animation…".into();
+    }
+
+    /// When a frame of an animation render is done, keep it and start the next.
+    fn step_anim_render(&mut self) {
+        let Some(job) = &self.render_job else { return };
+        if !job.done() {
+            return;
+        }
+        let Some((frame, files, back)) = &mut self.anim_render else {
+            return;
+        };
+        let png = crate::formats::write_png(job.settings.width, job.settings.height, &job.rgba());
+        files.push((format!("frame_{:04}.png", frame), png));
+        *frame += 1;
+        let (next, back) = (*frame, *back);
+        if next > self.scene.timeline.end {
+            let (_, files, _) = self.anim_render.take().unwrap();
+            let zip = crate::formats::write_zip(&files);
+            self.set_frame(back);
+            self.status = io::save_file("animation.zip", &zip).unwrap_or_else(|e| e);
+        } else {
+            self.set_frame(next as f32);
+            self.start_render();
+        }
+    }
+
     fn render_menu(&mut self, ui: &mut egui::Ui) {
         if ui.button("Render image  (F12)").clicked() {
             self.start_render();
+            ui.close();
+        }
+        if ui
+            .button("Render animation (PNG frames in a ZIP)")
+            .clicked()
+        {
+            self.show_render = true;
+            self.start_anim_render();
             ui.close();
         }
         if ui.button("Render window").clicked() {
@@ -1498,10 +2096,12 @@ impl PolyforgeApp {
                 self.render_shown_at = self.frame_time;
             }
         }
+        self.step_anim_render();
         let mut open = true;
         let mut start = false;
         let mut save = false;
         let mut stop = false;
+        let mut start_anim = false;
         egui::Window::new("Render")
             .open(&mut open)
             .default_width(560.0)
@@ -1556,6 +2156,14 @@ impl PolyforgeApp {
                     if self.render_job.is_some() && ui.button("Save PNG").clicked() {
                         save = true;
                     }
+                    if self.anim_render.is_none()
+                        && ui
+                            .button("Render animation")
+                            .on_hover_text("Every frame from Start to End, saved as PNG images in a ZIP")
+                            .clicked()
+                    {
+                        start_anim = true;
+                    }
                     if let Some(job) = &self.render_job {
                         ui.add(
                             egui::ProgressBar::new(job.progress())
@@ -1563,6 +2171,14 @@ impl PolyforgeApp {
                         );
                     }
                 });
+                if let Some((f, _, _)) = &self.anim_render {
+                    let tl = &self.scene.timeline;
+                    ui.label(format!(
+                        "Animation: frame {} of {} – keep this window open",
+                        f - tl.start + 1,
+                        tl.end - tl.start + 1
+                    ));
+                }
                 if let Some(job) = &self.render_job {
                     if !job.had_lights {
                         ui.weak("No lights in the scene: a default sun is used (Add ▸ Light).");
@@ -1577,25 +2193,25 @@ impl PolyforgeApp {
                 }
             });
         if start {
+            self.anim_render = None;
             self.start_render();
+        }
+        if start_anim {
+            self.start_anim_render();
         }
         if stop {
             if let Some(job) = &mut self.render_job {
                 job.settings.samples = job.pass.max(1);
             }
+            if let Some((_, _, back)) = self.anim_render.take() {
+                self.set_frame(back);
+                self.status = "Animation render stopped".into();
+            }
         }
         if save {
             if let Some(job) = &self.render_job {
-                let (w, h) = (job.settings.width, job.settings.height);
-                let mut bytes = Vec::new();
-                {
-                    let mut enc = png::Encoder::new(&mut bytes, w, h);
-                    enc.set_color(png::ColorType::Rgba);
-                    enc.set_depth(png::BitDepth::Eight);
-                    if let Ok(mut wr) = enc.write_header() {
-                        let _ = wr.write_image_data(&job.rgba());
-                    }
-                }
+                let bytes =
+                    crate::formats::write_png(job.settings.width, job.settings.height, &job.rgba());
                 self.status = io::save_file("render.png", &bytes).unwrap_or_else(|e| e);
             }
         }
@@ -2967,6 +3583,17 @@ impl PolyforgeApp {
                     self.scene.selected = saved;
                 }
                 Key::Escape => self.cancel_transform(),
+                Key::Space => self.toggle_play(),
+                Key::ArrowLeft if mods.shift => self.set_frame(self.scene.timeline.start as f32),
+                Key::ArrowRight if mods.shift => self.set_frame(self.scene.timeline.end as f32),
+                Key::ArrowLeft => self.set_frame((self.scene.timeline.current() - 1) as f32),
+                Key::ArrowRight => self.set_frame((self.scene.timeline.current() + 1) as f32),
+                Key::ArrowUp => self.jump_key(1),
+                Key::ArrowDown => self.jump_key(-1),
+                Key::I if mods.alt && self.mode == Mode::Object => self.delete_keys(),
+                Key::I if self.mode == Mode::Object => self.insert_keys(),
+                Key::P if mods.command && self.mode == Mode::Object => self.parent_set(),
+                Key::P if mods.alt && self.mode == Mode::Object => self.parent_clear(),
                 Key::F12 => self.start_render(),
                 Key::Num0 if self.mode == Mode::Object => self.view_through_camera(),
                 Key::Num1 if self.mode == Mode::Edit => self.select_mode = SelectMode::Vertex,
@@ -3167,6 +3794,7 @@ impl PolyforgeApp {
                 ui.checkbox(&mut self.camera.ortho, "Orthographic");
                 ui.checkbox(&mut self.settings.show_tools, "Toolbar");
                 ui.checkbox(&mut self.settings.show_props, "Properties panel");
+                ui.checkbox(&mut self.settings.show_timeline, "Timeline (animation)");
                 ui.separator();
                 ui.label("Interface size");
                 ui.add(egui::Slider::new(&mut self.settings.ui_scale, 0.75..=1.6).step_by(0.05));
@@ -3323,6 +3951,38 @@ impl PolyforgeApp {
     fn object_menu(&mut self, ui: &mut egui::Ui) {
         let has_sel = !self.scene.selected.is_empty();
         ui.menu_button("Boolean", |ui| self.boolean_menu(ui));
+        ui.menu_button("Parent", |ui| {
+            if ui.button("Set parent to active  (Ctrl+P)").clicked() {
+                self.parent_set();
+                ui.close();
+            }
+            if ui.button("Clear parent  (Alt+P)").clicked() {
+                self.parent_clear();
+                ui.close();
+            }
+            ui.weak("Select the children first and the parent last.");
+        });
+        ui.menu_button("Collection", |ui| self.collection_menu(ui));
+        ui.menu_button("Animation", |ui| {
+            if ui.button("Insert key  (I)").clicked() {
+                self.insert_keys();
+                ui.close();
+            }
+            if ui.button("Delete key  (Alt+I)").clicked() {
+                self.delete_keys();
+                ui.close();
+            }
+            if ui.button("Clear animation").clicked() {
+                self.clear_keys();
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("Play / pause  (Space)").clicked() {
+                self.toggle_play();
+                ui.close();
+            }
+        });
+        ui.separator();
         if ui
             .add_enabled(has_sel, egui::Button::new("Shade smooth"))
             .clicked()
@@ -4258,6 +4918,9 @@ impl PolyforgeApp {
                 egui::CollapsingHeader::new("Transform")
                     .default_open(true)
                     .show(ui, |ui| self.transform_panel(ui, active));
+                egui::CollapsingHeader::new("Relations")
+                    .default_open(false)
+                    .show(ui, |ui| self.relations_panel(ui, active));
                 if kind == Some(ObjectKind::Mesh) {
                     egui::CollapsingHeader::new("Modifiers")
                         .default_open(true)
@@ -4274,48 +4937,209 @@ impl PolyforgeApp {
         let mut toggle_vis: Option<u64> = None;
         let mut start_rename: Option<u64> = None;
         let mut finish_rename = false;
-        let ids: Vec<(u64, String, bool)> = self
-            .scene
-            .objects
-            .iter()
-            .map(|o| (o.id, o.name.clone(), o.visible))
-            .collect();
-        for (id, name, visible) in ids {
-            ui.horizontal(|ui| {
-                let eye = if visible { "👁" } else { "–" };
-                if ui
-                    .add(egui::Button::new(eye).min_size(EVec2::new(30.0, 28.0)))
-                    .on_hover_text("Show / hide")
-                    .clicked()
-                {
-                    toggle_vis = Some(id);
-                }
-                if let Some((rid, buf)) = &mut self.rename_buffer {
-                    if *rid == id {
-                        let r = ui.text_edit_singleline(buf);
-                        if r.lost_focus() {
-                            finish_rename = true;
-                        }
-                        r.request_focus();
-                        return;
+        // Rows: (id, name, visible, depth). Children are listed under their parent.
+        let mut groups: Vec<(String, Vec<(u64, String, bool, usize)>)> = Vec::new();
+        let names = self.scene.collection_names();
+        for coll in std::iter::once(String::new()).chain(names) {
+            let mut rows = Vec::new();
+            let in_coll: Vec<&Object> = self
+                .scene
+                .objects
+                .iter()
+                .filter(|o| o.collection == coll)
+                .collect();
+            let present: HashSet<u64> = in_coll.iter().map(|o| o.id).collect();
+            fn walk(
+                objs: &[&Object],
+                present: &HashSet<u64>,
+                parent: Option<u64>,
+                depth: usize,
+                rows: &mut Vec<(u64, String, bool, usize)>,
+            ) {
+                for o in objs {
+                    let p = o.parent.filter(|p| present.contains(p));
+                    if p == parent && depth < 16 {
+                        rows.push((o.id, o.name.clone(), o.visible, depth));
+                        walk(objs, present, Some(o.id), depth + 1, rows);
                     }
                 }
-                let selected = self.scene.selected.contains(&id);
-                let mut text = egui::RichText::new(&name);
-                if self.scene.active == Some(id) {
-                    text = text.strong();
+            }
+            walk(&in_coll, &present, None, 0, &mut rows);
+            groups.push((coll, rows));
+        }
+        let mut coll_action: Option<(String, &'static str)> = None;
+        for (coll, rows) in groups {
+            if !coll.is_empty() {
+                ui.horizontal(|ui| {
+                    let all_visible = rows.iter().all(|r| r.2);
+                    let eye = if all_visible { "👁" } else { "–" };
+                    if ui
+                        .add(egui::Button::new(eye).min_size(EVec2::new(30.0, 26.0)))
+                        .on_hover_text("Show / hide the whole collection")
+                        .clicked()
+                    {
+                        coll_action = Some((coll.clone(), "toggle"));
+                    }
+                    if let Some((old, buf)) = &mut self.coll_rename {
+                        if *old == coll {
+                            let r = ui.text_edit_singleline(buf);
+                            if r.lost_focus() {
+                                coll_action = Some((coll.clone(), "rename"));
+                            }
+                            r.request_focus();
+                            return;
+                        }
+                    }
+                    ui.label(egui::RichText::new(format!("📁 {coll}")).strong());
+                    ui.menu_button("⋯", |ui| {
+                        if ui.button("Select objects").clicked() {
+                            coll_action = Some((coll.clone(), "select"));
+                            ui.close();
+                        }
+                        if ui.button("Move selected here").clicked() {
+                            coll_action = Some((coll.clone(), "move"));
+                            ui.close();
+                        }
+                        if ui.button("Rename").clicked() {
+                            self.coll_rename = Some((coll.clone(), coll.clone()));
+                            ui.close();
+                        }
+                        if ui.button("Remove collection (keep objects)").clicked() {
+                            coll_action = Some((coll.clone(), "remove"));
+                            ui.close();
+                        }
+                    });
+                });
+                if rows.is_empty() {
+                    ui.weak("    (empty)");
                 }
-                let r = ui.add(
-                    egui::Button::selectable(selected, text)
-                        .min_size(EVec2::new(ui.available_width() - 4.0, 28.0)),
-                );
-                if r.clicked() {
-                    select = Some((id, ui.input(|i| i.modifiers.shift) || self.settings.extend));
+            }
+            let indent0 = if coll.is_empty() { 0.0 } else { 14.0 };
+            for (id, name, visible, depth) in rows {
+                ui.horizontal(|ui| {
+                    ui.add_space(indent0 + depth as f32 * 14.0);
+                    let eye = if visible { "👁" } else { "–" };
+                    if ui
+                        .add(egui::Button::new(eye).min_size(EVec2::new(30.0, 28.0)))
+                        .on_hover_text("Show / hide")
+                        .clicked()
+                    {
+                        toggle_vis = Some(id);
+                    }
+                    if let Some((rid, buf)) = &mut self.rename_buffer {
+                        if *rid == id {
+                            let r = ui.text_edit_singleline(buf);
+                            if r.lost_focus() {
+                                finish_rename = true;
+                            }
+                            r.request_focus();
+                            return;
+                        }
+                    }
+                    let selected = self.scene.selected.contains(&id);
+                    let o = self.scene.get(id);
+                    let icon = match o.map(|o| &o.kind) {
+                        Some(ObjectKind::Light(_)) => "💡 ",
+                        Some(ObjectKind::Camera(_)) => "🎥 ",
+                        _ => "",
+                    };
+                    let keyed = if o.is_some_and(|o| !o.keys.is_empty()) {
+                        "  ◆"
+                    } else {
+                        ""
+                    };
+                    let child = if depth > 0 { "↳ " } else { "" };
+                    let mut text = egui::RichText::new(format!("{child}{icon}{name}{keyed}"));
+                    if self.scene.active == Some(id) {
+                        text = text.strong();
+                    }
+                    let r = ui.add(
+                        egui::Button::selectable(selected, text)
+                            .min_size(EVec2::new(ui.available_width() - 4.0, 28.0)),
+                    );
+                    if r.clicked() {
+                        select =
+                            Some((id, ui.input(|i| i.modifiers.shift) || self.settings.extend));
+                    }
+                    if r.double_clicked() || r.long_touched() {
+                        start_rename = Some(id);
+                    }
+                });
+            }
+        }
+        if let Some((coll, what)) = coll_action {
+            match what {
+                "toggle" => {
+                    let show = !self
+                        .scene
+                        .objects
+                        .iter()
+                        .filter(|o| o.collection == coll)
+                        .all(|o| o.visible);
+                    self.object_edit(
+                        if show {
+                            "Collection shown"
+                        } else {
+                            "Collection hidden"
+                        },
+                        |s| {
+                            for o in s.objects.iter_mut().filter(|o| o.collection == coll) {
+                                o.visible = show;
+                            }
+                        },
+                    );
                 }
-                if r.double_clicked() || r.long_touched() {
-                    start_rename = Some(id);
+                "select" => {
+                    self.scene.selected = self
+                        .scene
+                        .objects
+                        .iter()
+                        .filter(|o| o.collection == coll)
+                        .map(|o| o.id)
+                        .collect();
+                    self.scene.active = self.scene.selected.iter().copied().next();
                 }
-            });
+                "move" => self.move_to_collection(coll),
+                "rename" => {
+                    if let Some((old, new)) = self.coll_rename.take() {
+                        let new = new.trim().to_string();
+                        if !new.is_empty()
+                            && new != old
+                            && !self.scene.collection_names().contains(&new)
+                        {
+                            self.object_edit("Collection renamed", |s| {
+                                for c in &mut s.collections {
+                                    if *c == old {
+                                        *c = new.clone();
+                                    }
+                                }
+                                for o in &mut s.objects {
+                                    if o.collection == old {
+                                        o.collection = new.clone();
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+                "remove" => self.object_edit("Collection removed", |s| {
+                    s.collections.retain(|c| *c != coll);
+                    for o in &mut s.objects {
+                        if o.collection == coll {
+                            o.collection.clear();
+                        }
+                    }
+                }),
+                _ => {}
+            }
+        }
+        if ui.button("＋ New collection").clicked() {
+            let n = self.new_collection_name();
+            if self.scene.selected.is_empty() {
+                self.object_edit("New collection", |s| s.collections.push(n));
+            } else {
+                self.move_to_collection(n);
+            }
         }
         if let Some(id) = toggle_vis {
             self.object_edit("Toggled visibility", |s| {
@@ -5099,6 +5923,17 @@ impl PolyforgeApp {
             ui.label("• Add ▸ Camera puts a camera where you are looking from; 0 looks through it");
             ui.label("• Render ▸ Render image (F12) traces light with shadows, reflections and bounced light");
             ui.label("• In the Render window: size, samples, world light, exposure, then Save PNG");
+            ui.separator();
+            ui.heading("Animation");
+            ui.label("• Pick a frame in the timeline, place the object, then tap ◆ Key (I). Repeat at another frame");
+            ui.label("• ▶ plays (Space). ← → step frames, ↑ ↓ jump between keys. ● Auto keys every move");
+            ui.label("• ⋯ in the timeline: Smooth, Linear or Constant motion between keys");
+            ui.label("• Render ▸ Render animation saves every frame; File ▸ Export glTF keeps the motion");
+            ui.separator();
+            ui.heading("Parents and collections");
+            ui.label("• Select the children, then the parent last, and press Ctrl+P (Object ▸ Parent)");
+            ui.label("• Children move with their parent; Alt+P lets go again");
+            ui.label("• Collections are folders in the Outliner: hide, select or rename a whole group with ⋯");
             ui.label("• Object → Boolean: select the cutter, then the main object, and pick Difference, Union or Intersect");
             ui.separator();
             ui.heading("Sculpt Mode (Apple Pencil)");
@@ -5128,6 +5963,7 @@ impl PolyforgeApp {
             ui.label("E extrude · I inset · M merge · L select linked · F frame selected · H x-ray");
             ui.label("Ctrl+B bevel · Ctrl+R loop cut · K knife · O soft (proportional) editing");
             ui.label("F12 render image · 0 look through the camera");
+            ui.label("I key · Alt+I delete key · Space play · ←/→ frame · Ctrl+P parent · Alt+P clear parent");
             ui.label("Shift+H show only selected · Alt+H show all · File → Save picture (PNG)");
             ui.label("Ctrl+Z undo · Ctrl+Shift+Z redo · Ctrl+S save project · Esc cancel drag");
             ui.label("Sculpt: X draw · C clay · Shift+C crease · I inflate · S smooth · T flatten · P pinch · G grab · K snake hook · M mask");
@@ -5284,6 +6120,9 @@ impl PolyforgeApp {
             }
             if let Some(Drag::Transform(_)) = self.drag {
                 self.status = "Done".into();
+                if self.settings.auto_key && self.mode == Mode::Object {
+                    self.key_selected();
+                }
             }
             self.drag = None;
         }
@@ -5374,11 +6213,17 @@ impl PolyforgeApp {
     }
 
     fn paint_3d(&mut self, ui: &mut egui::Ui, rect: Rect, view: &ViewInfo) {
+        // A camera the view is looking through (or standing in) is not drawn.
+        let eye = self.camera.eye();
         let ids: Vec<u64> = self
             .scene
             .objects
             .iter()
             .filter(|o| o.visible)
+            .filter(|o| {
+                !matches!(o.kind, ObjectKind::Camera(_))
+                    || o.transform.location.distance(eye) > 0.6 * o.transform.scale.max_element()
+            })
             .map(|o| o.id)
             .collect();
         let mut objects = Vec::with_capacity(ids.len());
@@ -6203,6 +7048,7 @@ impl eframe::App for PolyforgeApp {
             return;
         }
         self.handle_keys(&ctx);
+        self.step_animation(&ctx);
 
         egui::Panel::top("header").show(ui, |ui| {
             ui.add_space(2.0);
@@ -6210,6 +7056,9 @@ impl eframe::App for PolyforgeApp {
             ui.add_space(2.0);
         });
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        if self.settings.show_timeline {
+            egui::Panel::bottom("timeline").show(ui, |ui| self.timeline_panel(ui));
+        }
         if self.settings.show_props {
             egui::Panel::right("props")
                 .resizable(true)
