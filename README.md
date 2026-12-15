@@ -7,8 +7,9 @@ It runs in **Safari on iPad** (no App Store, no Mac, no fees) and also as a desk
 
 ## Features
 
-- **Glass interface**: a floating toolbar of translucent "liquid glass" buttons with animated
-  vector icons, a sliding mode switch, glass chips for X-ray / Wire / Snap, and glass shape pickers
+- **Clean, flat interface**: solid dark surfaces without gloss or highlights, one warm accent
+  color, a floating toolbar with animated vector icons, a sliding mode switch, chips for
+  X-ray / Wire / Snap, and shape pickers
 - **Object mode**: add primitives (cube, plane, UV sphere, ico sphere, cylinder, cone, torus, capsule),
   select, move / rotate / scale with an on-screen gizmo, duplicate, array, join, delete,
   apply transform, origin to geometry. New shapes are placed beside what is already there.
@@ -173,7 +174,7 @@ cargo test
 | `src/draw.rs` | 2D drawings: layers, keyframes, strokes, fill bucket, inbetweens, PNG / SVG export |
 | `src/app/draw2d.rs` | The 2D workspace: tools, canvas, layers, colors, timeline |
 | `src/app/sculpt_ui.rs` | Sculpt mode UI, strokes and gestures |
-| `src/app/glass.rs` | Liquid-glass buttons, chips, panels and the animated vector icons |
+| `src/app/glass.rs` | Flat buttons, chips, panels and the animated vector icons |
 | `src/render.rs` | WebGL2 / OpenGL renderer (shaded meshes, outlines, grid, overlays) |
 | `src/app.rs` | User interface, tools, gestures, gizmo, undo |
 | `src/io.rs` | File open/save on web and desktop |

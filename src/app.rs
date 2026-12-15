@@ -4705,30 +4705,48 @@ fn setup_style(ctx: &egui::Context) {
         for (_, font) in style.text_styles.iter_mut() {
             font.size *= 1.12;
         }
+        // A flat, calm dark theme: solid surfaces, hairline borders, no gloss.
         let v = &mut style.visuals;
-        v.panel_fill = Color32::from_rgb(43, 43, 46);
-        v.window_fill = Color32::from_rgb(48, 48, 52);
-        v.extreme_bg_color = Color32::from_rgb(30, 30, 32);
-        v.selection.bg_fill = Color32::from_rgb(70, 110, 175);
-        v.widgets.inactive.weak_bg_fill = Color32::from_rgb(62, 62, 66);
-        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(78, 78, 84);
-        // Softer, rounder, iOS-like surfaces for windows, menus and widgets.
-        v.window_fill = Color32::from_rgba_unmultiplied(40, 41, 48, 242);
-        v.window_corner_radius = egui::CornerRadius::same(16);
-        v.menu_corner_radius = egui::CornerRadius::same(14);
-        v.window_stroke = Stroke::new(1.0, Color32::from_white_alpha(38));
+        let border = Stroke::new(1.0, Color32::from_white_alpha(16));
+        v.panel_fill = Color32::from_rgb(30, 31, 35);
+        v.window_fill = glass::PANEL;
+        v.faint_bg_color = Color32::from_rgb(36, 37, 42);
+        v.extreme_bg_color = Color32::from_rgb(22, 23, 26);
+        v.selection.bg_fill = glass::ACCENT;
+        v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+        v.hyperlink_color = glass::ACCENT;
+        v.window_corner_radius = egui::CornerRadius::same(12);
+        v.menu_corner_radius = egui::CornerRadius::same(10);
+        v.window_stroke = border;
         v.window_shadow = egui::epaint::Shadow {
-            offset: [0, 10],
-            blur: 30,
+            offset: [0, 6],
+            blur: 20,
             spread: 0,
-            color: Color32::from_black_alpha(110),
+            color: Color32::from_black_alpha(80),
         };
         v.popup_shadow = egui::epaint::Shadow {
-            offset: [0, 6],
-            blur: 18,
+            offset: [0, 4],
+            blur: 14,
             spread: 0,
-            color: Color32::from_black_alpha(90),
+            color: Color32::from_black_alpha(70),
         };
+        v.widgets.noninteractive.bg_fill = Color32::from_rgb(30, 31, 35);
+        v.widgets.noninteractive.weak_bg_fill = Color32::from_rgb(30, 31, 35);
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, Color32::from_white_alpha(14));
+        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, Color32::from_gray(205));
+        let surfaces = [
+            (&mut v.widgets.inactive, glass::SURFACE, 200),
+            (&mut v.widgets.hovered, Color32::from_rgb(62, 64, 71), 235),
+            (&mut v.widgets.active, Color32::from_rgb(72, 74, 82), 255),
+            (&mut v.widgets.open, Color32::from_rgb(56, 58, 64), 235),
+        ];
+        for (w, fill, text) in surfaces {
+            w.bg_fill = fill;
+            w.weak_bg_fill = fill;
+            w.bg_stroke = border;
+            w.fg_stroke = Stroke::new(1.0, Color32::from_gray(text));
+            w.expansion = 0.0;
+        }
         for w in [
             &mut v.widgets.noninteractive,
             &mut v.widgets.inactive,
@@ -4736,7 +4754,7 @@ fn setup_style(ctx: &egui::Context) {
             &mut v.widgets.active,
             &mut v.widgets.open,
         ] {
-            w.corner_radius = egui::CornerRadius::same(8);
+            w.corner_radius = egui::CornerRadius::same(7);
         }
         style.animation_time = 0.18;
     });
