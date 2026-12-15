@@ -39,16 +39,21 @@ impl MeshGpuData {
         let tris = mesh.triangles();
         let mut data = Vec::with_capacity(tris.len() * 3 * TRI_STRIDE);
         let face_normals: Vec<Vec3> = (0..mesh.faces.len()).map(|f| mesh.face_normal(f)).collect();
+        let has_uvs = mesh.has_uvs();
         for t in &tris {
             let f = t.face as usize;
             for &i in &t.v {
                 let p = mesh.positions[i as usize];
                 let sn = smooth_normals[i as usize];
                 let n = if smooth { sn } else { face_normals[f] };
-                let c = mesh.faces[f].iter().position(|&x| x == i).unwrap_or(0);
                 let uv = match weights {
                     Some(w) => glam::Vec2::new(w.get(i as usize).copied().unwrap_or(0.0), 0.0),
-                    None => mesh.corner_uv(f, c),
+                    None if has_uvs => {
+                        let c = mesh.faces[f].iter().position(|&x| x == i).unwrap_or(0);
+                        mesh.uvs[f][c]
+                    }
+                    // What corner_uv gives without UVs, with the face normal worked out once.
+                    None => crate::uv::box_uv(p, face_normals[f], 1.0),
                 };
                 data.extend_from_slice(&[
                     p.x, p.y, p.z, n.x, n.y, n.z, sn.x, sn.y, sn.z, uv.x, uv.y,

@@ -179,7 +179,7 @@ pub fn write_glb(scene: &Scene, only_selected: bool) -> Vec<u8> {
                     nor.push(vn.as_ref().map_or(n, |v| v[i as usize]));
                     if has_uv {
                         let c = mesh.faces[f].iter().position(|&x| x == i).unwrap_or(0);
-                        let u = mesh.corner_uv(f, c);
+                        let u = mesh.uvs[f][c];
                         uv.push([u.x, 1.0 - u.y]);
                     }
                 }

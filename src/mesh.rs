@@ -4,7 +4,7 @@
 
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -624,25 +624,28 @@ impl Mesh {
                 });
                 continue;
             }
-            for t in triangulate_polygon(&self.positions, face) {
+            triangulate_each(&self.positions, face, |t| {
                 out.push(Tri {
                     v: t,
                     face: fi as u32,
-                });
-            }
+                })
+            });
         }
         out
     }
 
     /// Unique undirected edges.
     pub fn edges(&self) -> Vec<(u32, u32)> {
-        let mut set = BTreeSet::new();
+        // Sorted and unique, as a BTreeSet would give, but several times faster.
+        let mut all = Vec::with_capacity(self.faces.iter().map(|f| f.len()).sum());
         for face in &self.faces {
             for i in 0..face.len() {
-                set.insert(edge_key(face[i], face[(i + 1) % face.len()]));
+                all.push(edge_key(face[i], face[(i + 1) % face.len()]));
             }
         }
-        set.into_iter().collect()
+        all.sort_unstable();
+        all.dedup();
+        all
     }
 
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
@@ -669,13 +672,39 @@ impl Mesh {
     /// Ray intersection in mesh space; returns (distance, face index).
     pub fn raycast(&self, origin: Vec3, dir: Vec3) -> Option<(f32, usize)> {
         let mut best: Option<(f32, usize)> = None;
-        for t in self.triangles() {
-            let [a, b, c] = t.v.map(|i| self.positions[i as usize]);
-            if let Some(d) = ray_triangle(origin, dir, a, b, c) {
-                if best.is_none_or(|(bd, _)| d < bd) {
-                    best = Some((d, t.face as usize));
-                }
+        let dd = dir.length_squared();
+        if dd <= 0.0 {
+            return None;
+        }
+        for (fi, face) in self.faces.iter().enumerate() {
+            if face.len() < 3 {
+                continue;
             }
+            // Skip a face whose bounding sphere the ray's line misses: its triangles lie
+            // inside that sphere, so none of them could be hit. Same result, far less work.
+            let mut c = Vec3::ZERO;
+            for &i in face {
+                c += self.positions[i as usize];
+            }
+            c /= face.len() as f32;
+            let r2 = face
+                .iter()
+                .map(|&i| self.positions[i as usize].distance_squared(c))
+                .fold(0.0f32, f32::max);
+            let oc = c - origin;
+            let miss2 = (oc - dir * (oc.dot(dir) / dd)).length_squared();
+            // Generous slack for rounding: only faces clearly off the line are skipped.
+            if miss2 > r2 * 1.01 + 1e-6 * (oc.length_squared() + r2) + 1e-12 {
+                continue;
+            }
+            triangulate_each(&self.positions, face, |v| {
+                let [a, b, c] = v.map(|i| self.positions[i as usize]);
+                if let Some(d) = ray_triangle(origin, dir, a, b, c) {
+                    if best.is_none_or(|(bd, _)| d < bd) {
+                        best = Some((d, fi));
+                    }
+                }
+            });
         }
         best
     }
@@ -1554,53 +1583,114 @@ impl Mesh {
 }
 
 /// Newell's method: robust normal for any (possibly non-planar) polygon.
-pub fn newell_normal(points: impl Iterator<Item = Vec3>) -> Vec3 {
-    let pts: Vec<Vec3> = points.collect();
+pub fn newell_normal(mut points: impl Iterator<Item = Vec3>) -> Vec3 {
+    // Streams the edges (same order and arithmetic as indexing p[i], p[i + 1 mod n]) without
+    // collecting the points: this runs for every face, many times per edit.
     let mut n = Vec3::ZERO;
-    for i in 0..pts.len() {
-        let a = pts[i];
-        let b = pts[(i + 1) % pts.len()];
+    let mut add = |a: Vec3, b: Vec3| {
         n.x += (a.y - b.y) * (a.z + b.z);
         n.y += (a.z - b.z) * (a.x + b.x);
         n.z += (a.x - b.x) * (a.y + b.y);
+    };
+    if let Some(first) = points.next() {
+        let mut prev = first;
+        for p in points {
+            add(prev, p);
+            prev = p;
+        }
+        add(prev, first);
     }
     n.try_normalize().unwrap_or(Vec3::Z)
 }
 
 /// Ear-clipping triangulation of a polygon (handles concave faces); falls back to a fan.
 pub fn triangulate_polygon(positions: &[Vec3], face: &[u32]) -> Vec<[u32; 3]> {
+    let mut out = Vec::with_capacity(face.len().saturating_sub(2));
+    triangulate_each(positions, face, |t| out.push(t));
+    out
+}
+
+/// Faces up to this many corners are triangulated without touching the heap.
+const SMALL_FACE: usize = 16;
+
+/// [`triangulate_polygon`], handing each triangle to `emit` instead of collecting them.
+pub fn triangulate_each(positions: &[Vec3], face: &[u32], mut emit: impl FnMut([u32; 3])) {
     let n = face.len();
     if n < 3 {
-        return Vec::new();
+        return;
     }
     if n == 3 {
-        return vec![[face[0], face[1], face[2]]];
+        emit([face[0], face[1], face[2]]);
+        return;
     }
     let normal = newell_normal(face.iter().map(|&i| positions[i as usize]));
     let u = normal.any_orthonormal_vector();
     let v = normal.cross(u);
-    let pts: Vec<Vec2> = face
-        .iter()
-        .map(|&i| {
-            let p = positions[i as usize];
-            Vec2::new(p.dot(u), p.dot(v))
-        })
-        .collect();
-    let mut idx: Vec<usize> = (0..n).collect();
-    let mut out = Vec::with_capacity(n - 2);
+    let project = |i: u32| {
+        let p = positions[i as usize];
+        Vec2::new(p.dot(u), p.dot(v))
+    };
+    if n <= SMALL_FACE {
+        let mut pts = [Vec2::ZERO; SMALL_FACE];
+        let mut idx = [0usize; SMALL_FACE];
+        for k in 0..n {
+            pts[k] = project(face[k]);
+            idx[k] = k;
+        }
+        clip_ears(face, &pts[..n], &mut SmallIdx { idx, len: n }, &mut emit);
+    } else {
+        let pts: Vec<Vec2> = face.iter().map(|&i| project(i)).collect();
+        let mut idx: Vec<usize> = (0..n).collect();
+        clip_ears(face, &pts, &mut idx, &mut emit);
+    }
+}
+
+/// The corner list ear clipping shrinks: a Vec, or a fixed array for small faces.
+trait IdxList {
+    fn as_slice(&self) -> &[usize];
+    fn remove(&mut self, k: usize);
+}
+
+impl IdxList for Vec<usize> {
+    fn as_slice(&self) -> &[usize] {
+        self
+    }
+    fn remove(&mut self, k: usize) {
+        Vec::remove(self, k);
+    }
+}
+
+struct SmallIdx {
+    idx: [usize; SMALL_FACE],
+    len: usize,
+}
+
+impl IdxList for SmallIdx {
+    fn as_slice(&self) -> &[usize] {
+        &self.idx[..self.len]
+    }
+    fn remove(&mut self, k: usize) {
+        self.idx.copy_within(k + 1..self.len, k);
+        self.len -= 1;
+    }
+}
+
+fn clip_ears(face: &[u32], pts: &[Vec2], idx: &mut impl IdxList, emit: &mut impl FnMut([u32; 3])) {
+    let n = face.len();
     let cross = |a: Vec2, b: Vec2, c: Vec2| (b - a).perp_dot(c - a);
     let mut guard = 0;
-    while idx.len() > 3 && guard < n * n {
+    while idx.as_slice().len() > 3 && guard < n * n {
         guard += 1;
-        let m = idx.len();
+        let m = idx.as_slice().len();
         let mut clipped = false;
         for k in 0..m {
-            let (ia, ib, ic) = (idx[(k + m - 1) % m], idx[k], idx[(k + 1) % m]);
+            let ids = idx.as_slice();
+            let (ia, ib, ic) = (ids[(k + m - 1) % m], ids[k], ids[(k + 1) % m]);
             let (a, b, c) = (pts[ia], pts[ib], pts[ic]);
             if cross(a, b, c) <= 1e-12 {
                 continue;
             }
-            let inside = idx.iter().any(|&j| {
+            let inside = ids.iter().any(|&j| {
                 j != ia
                     && j != ib
                     && j != ic
@@ -1611,7 +1701,7 @@ pub fn triangulate_polygon(positions: &[Vec3], face: &[u32]) -> Vec<[u32; 3]> {
             if inside {
                 continue;
             }
-            out.push([face[ia], face[ib], face[ic]]);
+            emit([face[ia], face[ib], face[ic]]);
             idx.remove(k);
             clipped = true;
             break;
@@ -1620,15 +1710,15 @@ pub fn triangulate_polygon(positions: &[Vec3], face: &[u32]) -> Vec<[u32; 3]> {
             break;
         }
     }
-    if idx.len() == 3 {
-        out.push([face[idx[0]], face[idx[1]], face[idx[2]]]);
+    let ids = idx.as_slice();
+    if ids.len() == 3 {
+        emit([face[ids[0]], face[ids[1]], face[ids[2]]]);
     } else {
         // Degenerate polygon: fan the remainder.
-        for k in 1..idx.len() - 1 {
-            out.push([face[idx[0]], face[idx[k]], face[idx[k + 1]]]);
+        for k in 1..ids.len() - 1 {
+            emit([face[ids[0]], face[ids[k]], face[ids[k + 1]]]);
         }
     }
-    out
 }
 
 /// Möller–Trumbore, two-sided.
@@ -1856,5 +1946,61 @@ mod tests {
         assert!((hit.0 - 4.0).abs() < 1e-5);
         assert_eq!(hit.1, 1);
         let _ = all(&m);
+    }
+
+    /// The fast paths of `edges` and `raycast` must give exactly what the plain
+    /// versions give, on meshes with triangles, quads, small and large n-gons.
+    #[test]
+    fn fast_paths_match_reference() {
+        let star: Vec<Vec2> = (0..14)
+            .map(|i| {
+                let a = i as f32 / 14.0 * TAU;
+                let r = if i % 2 == 0 { 1.0 } else { 0.45 };
+                Vec2::new(a.cos() * r, a.sin() * r)
+            })
+            .collect();
+        let mut seed = 12345u32;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
+        };
+        let mut meshes = vec![
+            Mesh::cube(1.5),
+            Mesh::quad_sphere(1.0, 4),
+            Mesh::ico_sphere(1.2, 2),
+            Mesh::cylinder(0.8, 2.0, 40),
+            Mesh::prism(&star, 0.5),
+            Mesh::torus(1.0, 0.3, 24, 12),
+        ];
+        let mut bumpy = Mesh::quad_sphere(1.0, 3);
+        for p in &mut bumpy.positions {
+            *p += Vec3::new(rnd(), rnd(), rnd()) * 0.05;
+        }
+        meshes.push(bumpy);
+        for m in &meshes {
+            let want: Vec<(u32, u32)> = m
+                .faces
+                .iter()
+                .flat_map(|f| (0..f.len()).map(move |i| edge_key(f[i], f[(i + 1) % f.len()])))
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            assert_eq!(m.edges(), want);
+            let tris = m.triangles();
+            for _ in 0..300 {
+                let o = Vec3::new(rnd(), rnd(), rnd()) * 4.0;
+                let d = Vec3::new(rnd(), rnd(), rnd()) - o * 0.2;
+                let mut want: Option<(f32, usize)> = None;
+                for t in &tris {
+                    let [a, b, c] = t.v.map(|i| m.positions[i as usize]);
+                    if let Some(dist) = ray_triangle(o, d, a, b, c) {
+                        if want.is_none_or(|(bd, _)| dist < bd) {
+                            want = Some((dist, t.face as usize));
+                        }
+                    }
+                }
+                assert_eq!(m.raycast(o, d), want);
+            }
+        }
     }
 }

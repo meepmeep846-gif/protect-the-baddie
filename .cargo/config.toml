@@ -1,0 +1,4 @@
+# WebAssembly SIMD (Safari 16.4+, Chrome 91+, Firefox 89+): lets LLVM vectorise
+# mesh loops. Identical results, only faster.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]
