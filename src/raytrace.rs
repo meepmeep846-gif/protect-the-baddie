@@ -312,7 +312,7 @@ impl RenderJob {
             let m = o.transform.matrix();
             match &o.kind {
                 ObjectKind::Mesh => {
-                    let mesh = o.evaluated_mesh();
+                    let mesh = scene.final_mesh(o);
                     let normals = if o.smooth {
                         Some(mesh.vertex_normals())
                     } else {
@@ -387,7 +387,7 @@ impl RenderJob {
                         cos_inner: (half * (1.0 - l.spot_blend.clamp(0.0, 1.0))).cos(),
                     });
                 }
-                ObjectKind::Camera(_) => {}
+                ObjectKind::Camera(_) | ObjectKind::Armature(_) => {}
             }
         }
         let had_lights = !lights.is_empty();

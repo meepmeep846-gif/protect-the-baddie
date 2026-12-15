@@ -6,7 +6,7 @@ use glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Transform {
     pub location: Vec3,
     pub rotation: Quat,
@@ -156,6 +156,8 @@ pub enum ObjectKind {
     Mesh,
     Light(LightData),
     Camera(CameraData),
+    /// A skeleton of bones that bends meshes.
+    Armature(crate::rig::Armature),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -186,6 +188,9 @@ pub struct Object {
     /// The collection (folder in the Outliner) it belongs to; empty = the scene itself.
     #[serde(default)]
     pub collection: String,
+    /// Vertex groups, shape keys and the armature that bends it.
+    #[serde(default)]
+    pub rig: crate::rig::Rig,
 }
 
 fn yes() -> bool {
@@ -197,13 +202,53 @@ impl Object {
         self.kind == ObjectKind::Mesh
     }
 
-    /// The mesh with modifiers applied (what is rendered and exported).
+    /// The mesh with modifiers applied, without shape keys or bones.
     pub fn evaluated_mesh(&self) -> Mesh {
-        let mut m = if self.modifiers.mirror_x {
-            self.mesh.mirrored_x(self.modifiers.mirror_merge)
-        } else {
-            self.mesh.clone()
-        };
+        self.evaluate(None, false)
+    }
+
+    pub fn armature(&self) -> Option<&crate::rig::Armature> {
+        match &self.kind {
+            ObjectKind::Armature(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    pub fn armature_mut(&mut self) -> Option<&mut crate::rig::Armature> {
+        match &mut self.kind {
+            ObjectKind::Armature(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    /// The mesh with shape keys and bones applied, before the other modifiers.
+    pub fn rig_base(&self, skin: Option<&[Option<Mat4>]>) -> Mesh {
+        let mut m = self.mesh.clone();
+        self.rig.mix_shapes(&mut m.positions);
+        if let Some(mats) = skin {
+            crate::rig::deform(&mut m.positions, &self.rig.groups, mats);
+        }
+        m
+    }
+
+    /// The mesh with modifiers applied; with `rig` also shape keys and the bones (`skin`, one
+    /// matrix per vertex group) — what is rendered and exported.
+    pub fn evaluate(&self, skin: Option<&[Option<Mat4>]>, rig: bool) -> Mesh {
+        let mut m = self.mesh.clone();
+        if rig {
+            self.rig.mix_shapes(&mut m.positions);
+        }
+        if self.modifiers.mirror_x {
+            let merge = self.modifiers.mirror_merge;
+            let before = m.positions.clone();
+            m = m.mirrored_x(merge);
+            if let (true, Some(mats)) = (rig, skin) {
+                let groups = crate::rig::mirror_groups(&self.rig.groups, &before, merge);
+                crate::rig::deform(&mut m.positions, &groups, mats);
+            }
+        } else if let (true, Some(mats)) = (rig, skin) {
+            crate::rig::deform(&mut m.positions, &self.rig.groups, mats);
+        }
         for slot in self.modifiers.stack.iter().filter(|s| s.on) {
             m = slot.m.apply(m);
         }
@@ -282,6 +327,7 @@ impl Scene {
             parent: None,
             local: Transform::default(),
             collection: String::new(),
+            rig: Default::default(),
         });
         id
     }
@@ -303,6 +349,7 @@ impl Scene {
                 [1.0, 0.85, 0.35],
             ),
             ObjectKind::Camera(_) => ("Camera", camera_mesh(), [0.35, 0.35, 0.38]),
+            ObjectKind::Armature(a) => ("Armature", a.display_mesh(&a.posed()), [0.55, 0.57, 0.6]),
             ObjectKind::Mesh => ("Object", Mesh::cube(1.0), [0.8, 0.8, 0.8]),
         };
         let id = self.add(name, mesh, transform);
@@ -396,6 +443,9 @@ impl Scene {
         for o in &mut self.objects {
             if o.parent.is_some_and(|p| sel.contains(&p)) {
                 o.parent = None;
+            }
+            if o.rig.armature.is_some_and(|a| sel.contains(&a)) {
+                o.rig.armature = None;
             }
         }
         self.selected.clear();
@@ -525,6 +575,10 @@ impl Scene {
         let frame = self.timeline.frame;
         let mut from_local = HashSet::new();
         for o in &mut self.objects {
+            if let Some(a) = o.armature_mut() {
+                a.apply_animation(frame);
+            }
+            o.rig.apply_animation(frame);
             if let Some(t) = crate::anim::sample(&o.keys, frame) {
                 if o.parent.is_some() {
                     o.local = t;
@@ -535,6 +589,57 @@ impl Scene {
             }
         }
         from_local
+    }
+
+    /// Per vertex group of `o`, the matrix (in `o`'s space) that moves it with its bone; None
+    /// without an armature.
+    pub fn skin(&self, o: &Object) -> Option<Vec<Option<Mat4>>> {
+        let arm_obj = self.get(o.rig.armature?)?;
+        let arm = arm_obj.armature()?;
+        if o.rig.groups.is_empty() {
+            return None;
+        }
+        let skin = arm.skin_matrices();
+        let to_arm = arm_obj.transform.matrix().inverse() * o.transform.matrix();
+        let back = to_arm.inverse();
+        Some(
+            o.rig
+                .groups
+                .iter()
+                .map(|g| {
+                    let i = arm.find(&g.name)?;
+                    arm.bones[i].deform.then(|| back * skin[i] * to_arm)
+                })
+                .collect(),
+        )
+    }
+
+    /// The finished mesh of an object: shape keys, bones and modifiers.
+    pub fn final_mesh(&self, o: &Object) -> Mesh {
+        let skin = self.skin(o);
+        o.evaluate(skin.as_deref(), true)
+    }
+
+    /// A fingerprint of what shapes `o` beyond its own mesh and modifiers (pose, weights,
+    /// shape values), for caches.
+    pub fn rig_key(&self, o: &Object) -> u64 {
+        if o.rig.is_empty() {
+            return 0;
+        }
+        let mut h = o.rig.rev ^ 0x2545_f491_4f6c_dd1d;
+        let mut mix = |v: u64| h = (h.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+        for s in &o.rig.shapes {
+            mix(s.value.to_bits() as u64 | (s.mute as u64) << 32);
+        }
+        mix(o.rig.shape_edit.map_or(u64::MAX, |k| k as u64));
+        if let Some(skin) = self.skin(o) {
+            for m in skin.iter().flatten() {
+                for v in m.to_cols_array() {
+                    mix(v.to_bits() as u64);
+                }
+            }
+        }
+        h
     }
 
     /// Collection names: the listed ones, then any others objects use.
@@ -553,7 +658,10 @@ impl Scene {
         let Some(active) = self.active else {
             return false;
         };
-        if !self.selected.contains(&active) || self.selected.len() < 2 {
+        if !self.selected.contains(&active)
+            || self.selected.len() < 2
+            || !self.get(active).is_some_and(|o| o.is_mesh())
+        {
             return false;
         }
         let inv = self.get(active).unwrap().transform.matrix().inverse();
@@ -567,7 +675,7 @@ impl Scene {
         }
         let sel = self.selected.clone();
         self.objects
-            .retain(|o| o.id == active || !sel.contains(&o.id));
+            .retain(|o| o.id == active || !sel.contains(&o.id) || !o.is_mesh());
         self.get_mut(active).unwrap().mesh.append(&merged);
         self.select_only(active);
         true
@@ -590,7 +698,7 @@ impl Scene {
             if !o.visible || !o.is_mesh() || (only_selected && !self.selected.contains(&o.id)) {
                 continue;
             }
-            o.evaluated_mesh()
+            self.final_mesh(o)
                 .write_obj(&mut out, &o.name, o.transform.matrix(), &mut offset);
         }
         out

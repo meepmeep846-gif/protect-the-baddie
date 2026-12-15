@@ -36,6 +36,12 @@ It runs in **Safari on iPad** (no App Store, no Mac, no fees) and also as a desk
   auto-key, smooth / linear / constant motion); render the animation to PNG frames or export it in glTF
 - **Parents and collections**: children follow their parent (Ctrl+P / Alt+P); collections group objects in
   the Outliner, which also shows the hierarchy
+- **Rigging**: armatures (single bone or a ready human skeleton), bone editing (extrude, subdivide,
+  duplicate, parent, symmetrize .L/.R), Pose Mode with drag-to-pose Auto IK and IK targets, pose
+  copy / paste / mirror, bone keyframes, and binding meshes with automatic (heat), envelope or empty weights
+- **Weight Paint**: a blue-to-red heat map per vertex group, Draw / Blur / Sample with pencil pressure,
+  auto-normalize, and group tools (normalize, clean, smooth, invert, mirror)
+- **Shape keys**: shape a key in Edit or Sculpt Mode, mix them with sliders, mute and keyframe their values
 - **"Adjust last operation" panel**: tweak extrude distance, primitive size/segments, array count… after the fact
 - **Materials**: base color, roughness, metallic; flat or smooth shading
 - **Viewport**: orbit / pan / zoom, axis navigation ball, perspective / orthographic, floor grid,
