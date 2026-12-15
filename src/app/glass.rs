@@ -77,6 +77,10 @@ pub enum Icon {
     Mask,
     /// Texture Paint.
     Brush,
+    /// Pose Mode / armatures.
+    Bone,
+    /// Weight Paint.
+    Weight,
     // Architecture
     Wall,
     Window,
@@ -1054,6 +1058,24 @@ fn draw(pen: Pen, icon: Icon, a: Anim) {
             ];
             p.fill(&tip, 0.35 + 0.3 * a.selected);
             p.closed(&tip);
+        }
+        Icon::Bone => {
+            let p = pen.rotated(0.1 * h, 12.0, 12.0).moved(0.0, -pulse);
+            p.line(&[(8.2, 15.8), (15.8, 8.2)]);
+            p.line(&[(9.6, 17.2), (17.2, 9.6)]);
+            for (x, y) in [(5.6, 15.6), (8.4, 18.4), (15.6, 5.6), (18.4, 8.4)] {
+                p.circle(x, y, 2.4);
+            }
+        }
+        Icon::Weight => {
+            let k = 1.5 * h + pulse;
+            let mut drop = vec![(12.0, 3.0 - k * 0.3)];
+            drop.extend(Pen::ellipse_pts(12.0, 14.5, 6.0, 6.0, -0.35, PI + 0.35, 16));
+            let mut out: Vec<(f32, f32)> = drop.iter().map(|&(x, y)| (x, y)).collect();
+            out.reverse();
+            pen.fill(&out, 0.2 + 0.35 * a.selected);
+            pen.closed(&out);
+            pen.line(&[(9.0, 15.5), (15.0, 15.5)]);
         }
         Icon::Draw => {
             let ry = 6.5 + 1.8 * h + pulse;

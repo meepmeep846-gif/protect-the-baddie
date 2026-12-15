@@ -21,6 +21,7 @@ mod draw2d;
 mod esp_ui;
 mod glass;
 mod paint_ui;
+mod rig_ui;
 mod sculpt_ui;
 mod uv_ui;
 
@@ -48,6 +49,10 @@ pub enum Mode {
     Sculpt,
     /// Texture Paint.
     Paint,
+    /// Posing an armature's bones.
+    Pose,
+    /// Painting vertex-group weights.
+    Weight,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -421,6 +426,17 @@ enum Targets {
         inv: Mat4,
         start: Vec<(u32, Vec3, f32)>,
     },
+    /// Pose Mode: bones with their start (world) matrix and pose.
+    Bones {
+        arm: u64,
+        start: Vec<(usize, Mat4, Transform)>,
+    },
+    /// The armature's Edit Mode: bone ends (bone, tail?) and their start (world) position.
+    Joints {
+        arm: u64,
+        inv: Mat4,
+        start: Vec<(usize, bool, Vec3)>,
+    },
 }
 
 #[derive(Clone)]
@@ -441,6 +457,8 @@ enum Drag {
     /// A knife line being drawn from this point.
     Knife(Pos2),
     Transform(TransformDrag),
+    /// A bone dragged to pose it (Pose Mode).
+    Bone(rig_ui::BoneDrag),
     /// Started inside a multi-touch gesture; ignore until release.
     Gesture,
 }
@@ -587,6 +605,8 @@ pub struct PolyforgeApp {
     /// UV editor and texture UI state.
     uv: uv_ui::UvState,
     paint: paint_ui::PaintState,
+    /// Bones, poses, weights and shape keys.
+    rig: rig_ui::RigState,
     // --- Autosave bookkeeping
     edit_counter: u64,
     last_saved: Option<(u64, String)>,
@@ -615,6 +635,8 @@ pub struct PolyforgeApp {
     orbit_moved_at: (f64, u64),
     /// Where the floating toolbar was drawn last frame (to keep other overlays clear of it).
     toolbar_rect: Rect,
+    /// Buttons in the toolbar last frame: a change re-runs the layout so the panel fits them.
+    toolbar_items: usize,
     /// The ESP32 window: control and program a board over Wi-Fi.
     esp: esp_ui::EspPanel,
     /// The 2D drawing workspace is shown instead of the 3D one.
@@ -798,6 +820,7 @@ impl PolyforgeApp {
             coll_rename: None,
             uv: Default::default(),
             paint: Default::default(),
+            rig: Default::default(),
             edit_counter: 0,
             last_saved: None,
             scene_inbox: Default::default(),
@@ -815,6 +838,7 @@ impl PolyforgeApp {
             orbit_velocity: Vec2::ZERO,
             orbit_moved_at: (0.0, 0),
             toolbar_rect: Rect::NOTHING,
+            toolbar_items: 0,
             esp: esp_ui::EspPanel::new(Default::default()),
             two_d: false,
             studio: draw2d::Studio::new(Default::default(), Default::default()),
@@ -948,6 +972,9 @@ impl PolyforgeApp {
     }
 
     fn apply_op(&mut self, kind: &OpKind) {
+        if self.arm_edit() && !matches!(kind, OpKind::Add(_)) {
+            return;
+        }
         match kind {
             OpKind::Add(p) => {
                 let id = self.scene.add(
@@ -1286,7 +1313,7 @@ impl PolyforgeApp {
 
     /// Cuts the active mesh along the plane through the eye and a line drawn on screen.
     fn knife_cut(&mut self, view: &ViewInfo, a: Vec2, b: Vec2) {
-        if a.distance(b) < 6.0 {
+        if a.distance(b) < 6.0 || self.arm_edit() {
             return;
         }
         let Some(o) = self.scene.active_object() else {
@@ -1391,6 +1418,9 @@ impl PolyforgeApp {
     }
 
     fn insert_keys(&mut self) {
+        if self.mode == Mode::Pose {
+            return self.insert_bone_keys();
+        }
         let n = self.key_targets().len();
         if n == 0 {
             self.status = "Select an object to animate first.".into();
@@ -1409,6 +1439,9 @@ impl PolyforgeApp {
     }
 
     fn delete_keys(&mut self) {
+        if self.mode == Mode::Pose {
+            return self.delete_bone_keys();
+        }
         let frame = self.scene.timeline.current();
         let ids = self.key_targets();
         let has = ids.iter().any(|&id| {
@@ -1430,6 +1463,9 @@ impl PolyforgeApp {
     }
 
     fn clear_keys(&mut self) {
+        if self.mode == Mode::Pose {
+            return self.clear_bone_keys();
+        }
         let ids = self.key_targets();
         self.object_edit("Animation cleared", |s| {
             for id in ids {
@@ -1470,6 +1506,7 @@ impl PolyforgeApp {
                 .flat_map(|o| o.keys.iter().map(|k| k.frame))
                 .collect();
         }
+        frames.extend(self.rig_key_frames());
         frames.sort_unstable();
         frames.dedup();
         frames
@@ -2343,7 +2380,12 @@ impl PolyforgeApp {
 
     /// Runs a simple (non-adjustable) edit on the active mesh with undo.
     fn mesh_edit(&mut self, label: &str, f: impl FnOnce(&mut Mesh, &mut HashSet<u32>, Vec3)) {
-        if self.scene.active_object().is_none() {
+        // An armature's mesh only shows its bones: it is rebuilt from them every frame.
+        if self
+            .scene
+            .active_object()
+            .is_none_or(|o| o.armature().is_some())
+        {
             return;
         }
         self.push_undo();
@@ -2420,10 +2462,24 @@ impl PolyforgeApp {
     }
 
     fn toggle_edit_mode(&mut self) {
-        if self.mode == Mode::Object {
+        if matches!(self.mode, Mode::Object | Mode::Pose) {
             self.set_mode(Mode::Edit);
         } else {
             self.set_mode(Mode::Object);
+        }
+    }
+
+    /// Ctrl+Tab: Pose Mode for an armature, Weight Paint for a mesh.
+    fn toggle_pose_mode(&mut self) {
+        let is_arm = self
+            .scene
+            .active_object()
+            .is_some_and(|o| o.armature().is_some());
+        let target = if is_arm { Mode::Pose } else { Mode::Weight };
+        if self.mode == target {
+            self.set_mode(Mode::Object);
+        } else {
+            self.set_mode(target);
         }
     }
 
@@ -2435,11 +2491,26 @@ impl PolyforgeApp {
             self.status = "Select an object first.".into();
             return;
         }
-        if mode != Mode::Object && self.scene.active_object().is_some_and(|o| !o.is_mesh()) {
+        let is_arm = self
+            .scene
+            .active_object()
+            .is_some_and(|o| o.armature().is_some());
+        if is_arm && !matches!(mode, Mode::Object | Mode::Edit | Mode::Pose) {
+            self.status = "Armatures have Edit Mode (bones) and Pose Mode.".into();
+            return;
+        }
+        if mode == Mode::Pose && !is_arm {
+            self.status = "Pose Mode is for armatures: add one with Add ▸ Armature.".into();
+            return;
+        }
+        if mode != Mode::Object
+            && !is_arm
+            && self.scene.active_object().is_some_and(|o| !o.is_mesh())
+        {
             self.status = "Lights and cameras have no shape to edit or sculpt.".into();
             return;
         }
-        if matches!(self.mode, Mode::Sculpt | Mode::Paint) {
+        if matches!(self.mode, Mode::Sculpt | Mode::Paint | Mode::Weight) {
             self.end_stroke();
             self.sculpt = None;
         }
@@ -2461,12 +2532,21 @@ impl PolyforgeApp {
             }
             Mode::Sculpt => self.enter_sculpt(),
             Mode::Paint => self.enter_paint(),
+            Mode::Pose => self.enter_pose(),
+            Mode::Weight => self.enter_weight(),
+        }
+        if self.arm_edit() {
+            self.status = "Edit bones: tap a bone or its ends, drag to move, E to extrude.".into();
         }
     }
 
     fn delete(&mut self) {
+        if self.arm_edit() {
+            self.bone_delete();
+            return;
+        }
         match self.mode {
-            Mode::Sculpt | Mode::Paint => {}
+            Mode::Sculpt | Mode::Paint | Mode::Pose | Mode::Weight => {}
             Mode::Object => {
                 if !self.scene.selected.is_empty() {
                     self.object_edit("Deleted", |s| s.delete_selected());
@@ -2487,8 +2567,12 @@ impl PolyforgeApp {
     }
 
     fn duplicate(&mut self) {
+        if self.arm_edit() {
+            self.bone_duplicate();
+            return;
+        }
         match self.mode {
-            Mode::Sculpt | Mode::Paint => {}
+            Mode::Sculpt | Mode::Paint | Mode::Pose | Mode::Weight => {}
             Mode::Object => {
                 if !self.scene.selected.is_empty() {
                     self.run_op(OpKind::Array {
@@ -2505,8 +2589,12 @@ impl PolyforgeApp {
     }
 
     fn select_all(&mut self, action: i32) {
+        if self.rig_mode() {
+            self.rig_select_all(action);
+            return;
+        }
         match self.mode {
-            Mode::Sculpt | Mode::Paint => {}
+            Mode::Sculpt | Mode::Paint | Mode::Pose | Mode::Weight => {}
             Mode::Object => {
                 let all: HashSet<u64> = self
                     .scene
@@ -2559,6 +2647,7 @@ impl PolyforgeApp {
         let mut pts: Vec<Vec3> = Vec::new();
         let mut radius = 1.0f32;
         match self.mode {
+            _ if self.rig_mode() => pts = self.rig_frame_points(),
             Mode::Edit => {
                 if let Some(o) = self.scene.active_object() {
                     let m = o.transform.matrix();
@@ -2577,7 +2666,7 @@ impl PolyforgeApp {
                     pts = sel;
                 }
             }
-            Mode::Object | Mode::Sculpt | Mode::Paint => {
+            Mode::Object | Mode::Sculpt | Mode::Paint | Mode::Pose | Mode::Weight => {
                 let objs: Vec<&Object> = if self.scene.selected.is_empty() {
                     self.scene.objects.iter().collect()
                 } else {
@@ -3127,7 +3216,9 @@ impl PolyforgeApp {
 
     fn handle_tap(&mut self, view: &ViewInfo, screen: Vec2, shift: bool) {
         let extend = shift || self.settings.extend;
-        if self.tool == Tool::Measure && !matches!(self.mode, Mode::Sculpt | Mode::Paint) {
+        if self.tool == Tool::Measure
+            && !matches!(self.mode, Mode::Sculpt | Mode::Paint | Mode::Weight)
+        {
             if self.measure.len() >= 2 {
                 self.measure.clear();
             }
@@ -3152,8 +3243,12 @@ impl PolyforgeApp {
             }
             return;
         }
+        if self.rig_mode() {
+            self.rig_tap(view, screen, extend);
+            return;
+        }
         match self.mode {
-            Mode::Sculpt | Mode::Paint => {}
+            Mode::Sculpt | Mode::Paint | Mode::Pose | Mode::Weight => {}
             Mode::Object => {
                 let hit = self.pick_object(view, screen);
                 match hit {
@@ -3212,8 +3307,12 @@ impl PolyforgeApp {
     fn box_select(&mut self, view: &ViewInfo, rect: Rect, shift: bool) {
         let extend = shift || self.settings.extend;
         let inside = |p: Option<Vec2>| p.is_some_and(|p| rect.contains(to_pos(p)));
+        if self.rig_mode() {
+            self.rig_box_select(view, rect, extend);
+            return;
+        }
         match self.mode {
-            Mode::Sculpt | Mode::Paint => {}
+            Mode::Sculpt | Mode::Paint | Mode::Pose | Mode::Weight => {}
             Mode::Object => {
                 if !extend {
                     self.scene.selected.clear();
@@ -3271,9 +3370,12 @@ impl PolyforgeApp {
     // Transform gizmo
 
     fn pivot(&self) -> Option<Vec3> {
+        if self.rig_mode() {
+            return self.rig_pivot();
+        }
         match self.mode {
             Mode::Object => self.scene.selection_center(),
-            Mode::Sculpt | Mode::Paint => None,
+            Mode::Sculpt | Mode::Paint | Mode::Pose | Mode::Weight => None,
             Mode::Edit => {
                 let o = self.scene.active_object()?;
                 if self.edit_sel.is_empty() {
@@ -3333,7 +3435,11 @@ impl PolyforgeApp {
             return false;
         };
         let targets = match self.mode {
-            Mode::Sculpt | Mode::Paint => return false,
+            _ if self.rig_mode() => match self.rig_targets() {
+                Some(t) => t,
+                None => return false,
+            },
+            Mode::Sculpt | Mode::Paint | Mode::Pose | Mode::Weight => return false,
             Mode::Object => Targets::Objects(
                 self.scene
                     .objects
@@ -3533,11 +3639,22 @@ impl PolyforgeApp {
                     }
                 }
             }
+            Targets::Joints { arm, inv, start } => {
+                self.rig_move_joints(arm, inv, &start, &map_point);
+            }
+            Targets::Bones { arm, start } => {
+                let xop = match &op {
+                    Op::Translate(t) => rig_ui::XOp::Translate(*t),
+                    Op::Rotate(q) => rig_ui::XOp::Rotate(*q),
+                    Op::Scale(s) => rig_ui::XOp::Scale(*s),
+                };
+                self.rig_move_bones(arm, &start, &xop, pivot);
+            }
         }
     }
 
     fn cancel_transform(&mut self) {
-        if let Some(Drag::Transform(_)) = self.drag {
+        if let Some(Drag::Transform(_) | Drag::Bone(_)) = self.drag {
             self.drag = None;
             if let Some(s) = self.undo.pop_back() {
                 self.restore(s);
@@ -3578,7 +3695,14 @@ impl PolyforgeApp {
             if self.mode == Mode::Paint && self.paint_key(key, mods) {
                 continue;
             }
+            if self.mode == Mode::Weight && self.weight_key(key, mods) {
+                continue;
+            }
+            if self.rig_mode() && self.rig_key(key, mods) {
+                continue;
+            }
             match key {
+                Key::Tab if mods.command => self.toggle_pose_mode(),
                 Key::Z if mods.command && mods.shift => self.do_redo(),
                 Key::Z if mods.command => self.do_undo(),
                 Key::Y if mods.command => self.do_redo(),
@@ -3785,6 +3909,16 @@ impl PolyforgeApp {
                     self.add_camera();
                     ui.close();
                 }
+                ui.menu_button("Armature", |ui| {
+                    if ui.button("Single bone").clicked() {
+                        self.add_armature(false);
+                        ui.close();
+                    }
+                    if ui.button("Human skeleton").clicked() {
+                        self.add_armature(true);
+                        ui.close();
+                    }
+                });
             });
             if self.mode == Mode::Object {
                 ui.menu_button("Object", |ui| self.object_menu(ui));
@@ -3792,6 +3926,12 @@ impl PolyforgeApp {
                 ui.menu_button("Sculpt", |ui| self.sculpt_menu(ui));
             } else if self.mode == Mode::Paint {
                 ui.menu_button("Paint", |ui| self.paint_menu(ui));
+            } else if self.mode == Mode::Pose {
+                ui.menu_button("Pose", |ui| self.pose_menu(ui));
+            } else if self.mode == Mode::Weight {
+                ui.menu_button("Weights", |ui| self.weight_menu(ui));
+            } else if self.arm_edit() {
+                ui.menu_button("Armature", |ui| self.armature_menu(ui));
             } else {
                 ui.menu_button("Mesh", |ui| self.mesh_menu(ui));
                 ui.menu_button("Select", |ui| {
@@ -3830,6 +3970,7 @@ impl PolyforgeApp {
                 ui.checkbox(&mut self.settings.show_tools, "Toolbar");
                 ui.checkbox(&mut self.settings.show_props, "Properties panel");
                 ui.checkbox(&mut self.settings.show_timeline, "Timeline (animation)");
+                ui.checkbox(&mut self.esp.open, "ESP32 board");
                 ui.separator();
                 ui.label("Interface size");
                 ui.add(egui::Slider::new(&mut self.settings.ui_scale, 0.75..=1.6).step_by(0.05));
@@ -3860,19 +4001,44 @@ impl PolyforgeApp {
             ui.spacing_mut().item_spacing = EVec2::new(6.0, 6.0);
             self.workspace_switch(ui);
             ui.add_space(4.0);
-            let modes = [Mode::Object, Mode::Edit, Mode::Sculpt, Mode::Paint];
+            let is_arm = self
+                .scene
+                .active_object()
+                .is_some_and(|o| o.armature().is_some());
+            let (modes, items): (Vec<Mode>, Vec<(Icon, &str)>) = if is_arm {
+                (
+                    vec![Mode::Object, Mode::Edit, Mode::Pose],
+                    vec![
+                        (Icon::ObjectMode, "Object"),
+                        (Icon::EditMode, "Edit"),
+                        (Icon::Bone, "Pose"),
+                    ],
+                )
+            } else {
+                (
+                    vec![
+                        Mode::Object,
+                        Mode::Edit,
+                        Mode::Sculpt,
+                        Mode::Paint,
+                        Mode::Weight,
+                    ],
+                    vec![
+                        (Icon::ObjectMode, "Object"),
+                        (Icon::EditMode, "Edit"),
+                        (Icon::SculptMode, "Sculpt"),
+                        (Icon::Brush, "Paint"),
+                        (Icon::Weight, "Weight"),
+                    ],
+                )
+            };
             let current = modes.iter().position(|&m| m == self.mode).unwrap_or(0);
-            if let Some(k) = glass::segmented(
-                ui,
-                egui::Id::unique("mode_switch"),
-                &[
-                    (Icon::ObjectMode, "Object"),
-                    (Icon::EditMode, "Edit"),
-                    (Icon::SculptMode, "Sculpt"),
-                    (Icon::Brush, "Paint"),
-                ],
-                current,
-            ) {
+            let switch_id = if is_arm {
+                "mode_switch_arm"
+            } else {
+                "mode_switch"
+            };
+            if let Some(k) = glass::segmented(ui, egui::Id::unique(switch_id), &items, current) {
                 if modes[k] != self.mode {
                     self.set_mode(modes[k]);
                 }
@@ -3895,19 +4061,32 @@ impl PolyforgeApp {
                 self.sculpt_header(ui);
                 ui.add_space(4.0);
             }
-            if self.mode == Mode::Edit {
+            if self.mode == Mode::Edit && !self.arm_edit() {
                 for (m, icon, name) in [
                     (SelectMode::Vertex, Icon::Vertex, "Vertex"),
                     (SelectMode::Edge, Icon::Edge, "Edge"),
                     (SelectMode::Face, Icon::Face, "Face"),
                 ] {
-                    if glass::chip(ui, Some(icon), name, self.select_mode == m).clicked() {
+                    // Icons only, so the header stays on one line on an iPad.
+                    if glass::chip(ui, Some(icon), "", self.select_mode == m)
+                        .on_hover_text(format!("{name} select mode"))
+                        .clicked()
+                    {
                         self.select_mode = m;
                     }
                 }
                 ui.add_space(4.0);
             }
-            if !matches!(self.mode, Mode::Sculpt | Mode::Paint) {
+            if self.mode == Mode::Pose
+                && glass::chip(ui, Some(Icon::Bone), "Auto IK", self.rig.auto_ik)
+                    .on_hover_text(
+                        "Dragging a bone also bends the bones above it, up to the first loose one",
+                    )
+                    .clicked()
+            {
+                self.rig.auto_ik = !self.rig.auto_ik;
+            }
+            if !matches!(self.mode, Mode::Sculpt | Mode::Paint | Mode::Weight) {
                 if glass::chip(ui, Some(Icon::Multi), "Multi", self.settings.extend)
                     .on_hover_text("Taps add to / remove from the selection (like holding Shift)")
                     .clicked()
@@ -3920,7 +4099,7 @@ impl PolyforgeApp {
                 {
                     self.settings.snap = !self.settings.snap;
                 }
-                if self.mode == Mode::Edit {
+                if self.mode == Mode::Edit && !self.arm_edit() {
                     if glass::chip(
                         ui,
                         Some(Icon::Proportional),
@@ -3957,9 +4136,10 @@ impl PolyforgeApp {
             {
                 self.settings.wireframe = !self.settings.wireframe;
             }
-            if glass::chip(ui, Some(Icon::Chip), "ESP32", self.esp.open)
-                .on_hover_text("Control and program an ESP32 board over Wi-Fi")
-                .clicked()
+            if (self.mode == Mode::Object || self.esp.open)
+                && glass::chip(ui, Some(Icon::Chip), "ESP32", self.esp.open)
+                    .on_hover_text("Control and program an ESP32 board over Wi-Fi")
+                    .clicked()
             {
                 self.esp.open = !self.esp.open;
             }
@@ -3997,6 +4177,18 @@ impl PolyforgeApp {
                 ui.close();
             }
             ui.weak("Select the children first and the parent last.");
+            ui.separator();
+            for (how, name) in [
+                (rig_ui::Bind::Automatic, "Armature: automatic weights"),
+                (rig_ui::Bind::Envelope, "Armature: envelope weights"),
+                (rig_ui::Bind::Empty, "Armature: empty groups"),
+            ] {
+                if ui.button(name).clicked() {
+                    self.bind_selected(how);
+                    ui.close();
+                }
+            }
+            ui.weak("Meshes first, the armature last.");
         });
         ui.menu_button("Collection", |ui| self.collection_menu(ui));
         ui.menu_button("Animation", |ui| {
@@ -4495,6 +4687,11 @@ impl PolyforgeApp {
             Linked,
             Brush(Brush),
             SculptDivide,
+            WeightTool(rig_ui::WeightTool),
+            /// Rig actions: 0 key, 1 clear pose, 2 mirror pose, 3 copy pose, 4 paste, 5 paste
+            /// flipped, 10 add bone, 11 extrude, 12 subdivide, 13 duplicate, 14 symmetrize,
+            /// 15 parent, 16 unparent, 17 add IK.
+            Rig(u8),
         }
         struct Item {
             icon: Icon,
@@ -4513,8 +4710,28 @@ impl PolyforgeApp {
             act,
         };
         let has_sel = !self.scene.selected.is_empty();
+        let is_arm = self
+            .scene
+            .active_object()
+            .is_some_and(|o| o.armature().is_some());
         let mut sections: Vec<Vec<Item>> = Vec::new();
-        if self.mode == Mode::Paint {
+        if self.mode == Mode::Weight {
+            sections.push(
+                rig_ui::WeightTool::ALL
+                    .iter()
+                    .map(|&t| Item {
+                        selected: self.rig.weight_tool == t,
+                        ..item(t.icon(), t.name(), t.tip(), Act::WeightTool(t))
+                    })
+                    .collect(),
+            );
+            sections.push(vec![item(
+                Icon::ObjectMode,
+                "Object",
+                "Back to Object Mode (Ctrl+Tab)",
+                Act::Mode(Mode::Object),
+            )]);
+        } else if self.mode == Mode::Paint {
             sections.push(
                 crate::paint::PaintTool::ALL
                     .iter()
@@ -4611,14 +4828,16 @@ impl PolyforgeApp {
                     "Tap two points to measure the distance between them. Corners snap. (M)",
                 ),
             ];
+            let rigging = self.rig_mode();
             let mut tool_items: Vec<Item> = tools
                 .into_iter()
+                .filter(|t| !(rigging && t.0 == Tool::Measure))
                 .map(|(t, icon, caption, tip)| Item {
                     selected: self.tool == t,
                     ..item(icon, caption, tip, Act::Tool(t))
                 })
                 .collect();
-            if self.mode == Mode::Edit {
+            if self.mode == Mode::Edit && !rigging {
                 tool_items.push(Item {
                     selected: self.tool == Tool::Knife,
                     ..item(
@@ -4695,34 +4914,204 @@ impl PolyforgeApp {
                         )
                     },
                 ]);
-                sections.push(vec![
-                    Item {
-                        enabled: self.scene.active.is_some(),
-                        ..item(
+                let on = self.scene.active.is_some();
+                if is_arm {
+                    sections.push(vec![
+                        item(
                             Icon::EditMode,
                             "Edit",
-                            "Edit Mode: vertices, edges, faces (Tab)",
+                            "Edit Mode: place and connect the bones (Tab)",
                             Act::Mode(Mode::Edit),
-                        )
-                    },
+                        ),
+                        item(
+                            Icon::Bone,
+                            "Pose",
+                            "Pose Mode: bend the bones to pose the character (Ctrl+Tab)",
+                            Act::Mode(Mode::Pose),
+                        ),
+                    ]);
+                } else {
+                    sections.push(vec![
+                        Item {
+                            enabled: on,
+                            ..item(
+                                Icon::EditMode,
+                                "Edit",
+                                "Edit Mode: vertices, edges, faces (Tab)",
+                                Act::Mode(Mode::Edit),
+                            )
+                        },
+                        Item {
+                            enabled: on,
+                            ..item(
+                                Icon::SculptMode,
+                                "Sculpt",
+                                "Sculpt Mode",
+                                Act::Mode(Mode::Sculpt),
+                            )
+                        },
+                        Item {
+                            enabled: on,
+                            ..item(
+                                Icon::Brush,
+                                "Paint",
+                                "Texture Paint: paint colors onto the model",
+                                Act::Mode(Mode::Paint),
+                            )
+                        },
+                        Item {
+                            enabled: on,
+                            ..item(
+                                Icon::Weight,
+                                "Weight",
+                                "Weight Paint: paint how strongly each bone moves the mesh (Ctrl+Tab)",
+                                Act::Mode(Mode::Weight),
+                            )
+                        },
+                    ]);
+                }
+            } else if self.mode == Mode::Pose {
+                let any = !self.rig.bones.is_empty();
+                let en = |i: Item| Item { enabled: any, ..i };
+                sections.push(vec![
+                    en(item(
+                        Icon::Add,
+                        "Key",
+                        "Insert a keyframe for the selected bones (I)",
+                        Act::Rig(0),
+                    )),
+                    en(item(
+                        Icon::Undo,
+                        "Reset",
+                        "Clear the pose of the selected bones (Alt+G/R/S)",
+                        Act::Rig(1),
+                    )),
+                    en(item(
+                        Icon::Mirror,
+                        "Mirror",
+                        "Copy the pose of the selected bones to the other side",
+                        Act::Rig(2),
+                    )),
+                    en(item(
+                        Icon::Duplicate,
+                        "Copy",
+                        "Copy the pose of the selected bones (Ctrl+C)",
+                        Act::Rig(3),
+                    )),
+                    item(
+                        Icon::Fill,
+                        "Paste",
+                        "Paste the copied pose (Ctrl+V)",
+                        Act::Rig(4),
+                    ),
+                    item(
+                        Icon::Invert,
+                        "Flipped",
+                        "Paste the copied pose mirrored left to right (Ctrl+Shift+V)",
+                        Act::Rig(5),
+                    ),
+                    en(item(
+                        Icon::Linked,
+                        "IK",
+                        "Add an IK target: drag it and the chain follows",
+                        Act::Rig(17),
+                    )),
+                ]);
+                sections.push(vec![
                     Item {
-                        enabled: self.scene.active.is_some(),
+                        selected: any,
                         ..item(
-                            Icon::SculptMode,
-                            "Sculpt",
-                            "Sculpt Mode",
-                            Act::Mode(Mode::Sculpt),
+                            Icon::SelectAll,
+                            "All",
+                            "Select all / none (A)",
+                            Act::SelectAll,
                         )
                     },
+                    item(Icon::Frame, "Focus", "Frame the selection (F)", Act::Focus),
+                    item(
+                        Icon::EditMode,
+                        "Edit",
+                        "Edit the bones themselves (Tab)",
+                        Act::Mode(Mode::Edit),
+                    ),
+                    item(
+                        Icon::ObjectMode,
+                        "Object",
+                        "Back to Object Mode (Ctrl+Tab)",
+                        Act::Mode(Mode::Object),
+                    ),
+                ]);
+            } else if rigging {
+                let any = !self.rig.bones.is_empty() || !self.rig.joints.is_empty();
+                let en = |i: Item| Item { enabled: any, ..i };
+                sections.push(vec![
+                    item(Icon::Add, "Bone", "Add a bone (Shift+A)", Act::Rig(10)),
+                    en(item(
+                        Icon::Extrude,
+                        "Extrude",
+                        "Grow a new bone from the selected tips (E)",
+                        Act::Rig(11),
+                    )),
+                    en(item(
+                        Icon::Subdivide,
+                        "Divide",
+                        "Split the selected bones in two",
+                        Act::Rig(12),
+                    )),
+                    en(item(
+                        Icon::Duplicate,
+                        "Copy",
+                        "Duplicate the selected bones (Shift+D)",
+                        Act::Rig(13),
+                    )),
+                    en(item(
+                        Icon::Mirror,
+                        "Symmetrize",
+                        "Make the other side match (.L ↔ .R names)",
+                        Act::Rig(14),
+                    )),
+                    en(item(
+                        Icon::Linked,
+                        "Parent",
+                        "Parent the selected bones to the active one (Ctrl+P)",
+                        Act::Rig(15),
+                    )),
+                    en(item(
+                        Icon::Invert,
+                        "Unparent",
+                        "Free the selected bones from their parents (Alt+P)",
+                        Act::Rig(16),
+                    )),
+                    en(item(
+                        Icon::Delete,
+                        "Delete",
+                        "Delete the selected bones (X)",
+                        Act::Delete,
+                    )),
+                ]);
+                sections.push(vec![
                     Item {
-                        enabled: self.scene.active.is_some(),
+                        selected: any,
                         ..item(
-                            Icon::Brush,
-                            "Paint",
-                            "Texture Paint: paint colors onto the model",
-                            Act::Mode(Mode::Paint),
+                            Icon::SelectAll,
+                            "All",
+                            "Select all / none (A)",
+                            Act::SelectAll,
                         )
                     },
+                    item(Icon::Frame, "Focus", "Frame the selection (F)", Act::Focus),
+                    item(
+                        Icon::Bone,
+                        "Pose",
+                        "Pose Mode (Ctrl+Tab)",
+                        Act::Mode(Mode::Pose),
+                    ),
+                    item(
+                        Icon::ObjectMode,
+                        "Object",
+                        "Back to Object Mode (Tab)",
+                        Act::Mode(Mode::Object),
+                    ),
                 ]);
             } else {
                 let any = !self.edit_sel.is_empty();
@@ -4804,6 +5193,11 @@ impl PolyforgeApp {
             }
         }
 
+        let count = sections.iter().map(|s| s.len() + 100).sum::<usize>();
+        if count != self.toolbar_items {
+            self.toolbar_items = count;
+            ui.ctx().request_discard("toolbar changed");
+        }
         let size = EVec2::new(54.0, 54.0);
         let mut acts = Vec::new();
         let mut menus = Vec::new();
@@ -4941,6 +5335,9 @@ impl PolyforgeApp {
                 Act::Fill => self.mesh_edit("Filled", |m, sel, view| {
                     m.fill(sel, view);
                 }),
+                Act::SelectAll if self.rig_mode() => {
+                    self.rig_select_all(if self.rig.bones.is_empty() { 1 } else { 0 })
+                }
                 Act::SelectAll => {
                     if self.edit_sel.is_empty() {
                         self.select_all(1);
@@ -4952,6 +5349,24 @@ impl PolyforgeApp {
                 Act::Brush(b) => self.brush.brush = b,
                 Act::PaintTool(t) => self.paint.tool = t,
                 Act::SculptDivide => self.sculpt_subdivide(true),
+                Act::WeightTool(t) => self.rig.weight_tool = t,
+                Act::Rig(n) => match n {
+                    0 => self.insert_bone_keys(),
+                    1 => self.pose_clear(3),
+                    2 => self.pose_mirror(),
+                    3 => self.pose_copy(),
+                    4 => self.pose_paste(false),
+                    5 => self.pose_paste(true),
+                    10 => self.bone_add(),
+                    11 => self.bone_extrude(),
+                    12 => self.bone_subdivide(),
+                    13 => self.bone_duplicate(),
+                    14 => self.bone_symmetrize(),
+                    15 => self.bone_parent(false),
+                    16 => self.bone_unparent(),
+                    17 => self.bone_add_ik(),
+                    _ => {}
+                },
             }
         }
     }
@@ -4980,12 +5395,31 @@ impl PolyforgeApp {
                         .default_open(true)
                         .show(ui, |ui| self.paint_panel(ui));
                 }
-                if self.mode == Mode::Edit {
+                if self.mode == Mode::Weight {
+                    egui::CollapsingHeader::new("Weight Paint")
+                        .default_open(true)
+                        .show(ui, |ui| self.weight_panel(ui));
+                    egui::CollapsingHeader::new("Vertex groups")
+                        .id_salt("vgroups_weight")
+                        .default_open(true)
+                        .show(ui, |ui| self.groups_panel(ui, active));
+                }
+                if self.rig_mode() {
+                    egui::CollapsingHeader::new("Bone")
+                        .default_open(true)
+                        .show(ui, |ui| self.bone_panel(ui));
+                } else if self.mode == Mode::Edit {
                     egui::CollapsingHeader::new("Selection")
                         .default_open(true)
                         .show(ui, |ui| self.edit_panel(ui));
                 }
                 let kind = self.scene.get(active).map(|o| o.kind.clone());
+                let is_arm = matches!(kind, Some(ObjectKind::Armature(_)));
+                if is_arm {
+                    egui::CollapsingHeader::new("Armature")
+                        .default_open(!self.rig_mode())
+                        .show(ui, |ui| self.armature_panel(ui, active));
+                }
                 if let Some(ObjectKind::Light(_)) = kind {
                     egui::CollapsingHeader::new("Light")
                         .default_open(true)
@@ -5009,6 +5443,17 @@ impl PolyforgeApp {
                     egui::CollapsingHeader::new("Material")
                         .default_open(true)
                         .show(ui, |ui| self.material_panel(ui, active));
+                    if self.mode != Mode::Weight {
+                        egui::CollapsingHeader::new("Vertex groups")
+                            .default_open(false)
+                            .show(ui, |ui| self.groups_panel(ui, active));
+                    }
+                    egui::CollapsingHeader::new("Armature (skinning)")
+                        .default_open(false)
+                        .show(ui, |ui| self.bind_panel(ui, active));
+                    egui::CollapsingHeader::new("Shape keys")
+                        .default_open(false)
+                        .show(ui, |ui| self.shapes_panel(ui, active));
                 }
             });
     }
@@ -6038,6 +6483,17 @@ impl PolyforgeApp {
             ui.label("• Hold “Soften” to blur or “2nd color” for the second color; Sample picks up a color");
             ui.label("• In Paint mode the UV editor paints straight onto the image; Paint → Save texture as PNG");
             ui.separator();
+            ui.heading("Rigging, posing and shape keys");
+            ui.label("• Add → Armature → Human skeleton (or Single bone); Edit Mode places the bones");
+            ui.label("• Bones in Edit Mode: drag a tip or a body · E extrude · Shift+A add · Shift+D copy");
+            ui.label("  Ctrl+P parent · Alt+P unparent · Armature → Symmetrize copies .L to .R");
+            ui.label("• Bind: select the mesh, then the armature (Multi) → Object → Parent → automatic weights");
+            ui.label("• Pose Mode (Ctrl+Tab): drag a bone to bend it; Auto IK also bends the bones above it");
+            ui.label("  I key the pose · Alt+G/R/S reset · Ctrl+C / Ctrl+V copy and paste · Ctrl+Shift+V flipped");
+            ui.label("• Weight Paint: pick a group (bone), paint red = follows fully, blue = not at all");
+            ui.label("  Hold “Blur” to smooth, “Erase” to paint 0; Sample picks a weight up");
+            ui.label("• Shape keys (properties of the mesh): add one, enter Edit or Sculpt and shape it, then slide 0–1");
+            ui.separator();
             ui.heading("2D drawing and animation (2D at the top left)");
             ui.label("• The Apple Pencil draws with pressure; a finger draws until you have used the pencil");
             ui.label("• Two fingers: move and zoom · two-finger tap: undo · three-finger tap: redo");
@@ -6095,6 +6551,13 @@ impl PolyforgeApp {
             }
             self.set_mode(Mode::Object);
         }
+        if self.mode == Mode::Weight {
+            if self.sync_weight() {
+                self.sculpt_viewport(ui, rect, &response, &view, nav_used);
+                return;
+            }
+            self.set_mode(Mode::Object);
+        }
 
         let (shift, ctrl, fine) =
             ctx.input(|i| (i.modifiers.shift, i.modifiers.command, i.modifiers.shift));
@@ -6106,12 +6569,12 @@ impl PolyforgeApp {
         {
             self.camera_anim = None;
         }
-        let was_transform = matches!(self.drag, Some(Drag::Transform(_)));
+        let was_transform = matches!(self.drag, Some(Drag::Transform(_) | Drag::Bone(_)));
         let tap = self.track_press(&ctx, &response, nav_used);
 
         // --- Multi-touch: pan & pinch-zoom (cancels single-finger actions)
         if let Some(mt) = multi.filter(|m| m.num_touches >= 2) {
-            if matches!(self.drag, Some(Drag::Transform(_))) {
+            if matches!(self.drag, Some(Drag::Transform(_) | Drag::Bone(_))) {
                 self.cancel_transform();
             }
             if matches!(self.drag, Some(Drag::Box(_)))
@@ -6164,6 +6627,9 @@ impl PolyforgeApp {
                 } else {
                     Drag::Orbit
                 }
+            } else if self.rig_mode() && self.tool != Tool::Box && self.rig_drag_begin(&view, start)
+            {
+                self.drag.take().unwrap()
             } else if self.tool == Tool::Knife && self.mode == Mode::Edit {
                 Drag::Knife(to_pos(start))
             } else if self.tool == Tool::Box {
@@ -6192,6 +6658,11 @@ impl PolyforgeApp {
                 Some(Drag::Transform(_)) => {
                     if let Some(p) = pointer {
                         self.update_transform(&view, p, fine, ctrl);
+                    }
+                }
+                Some(Drag::Bone(_)) => {
+                    if let Some(p) = pointer {
+                        self.rig_drag_update(&view, p);
                     }
                 }
                 _ => {}
@@ -6223,6 +6694,11 @@ impl PolyforgeApp {
                 if self.settings.auto_key && self.mode == Mode::Object {
                     self.key_selected();
                 }
+                self.rig_drag_end();
+            }
+            if let Some(Drag::Bone(_)) = self.drag {
+                self.status = "Posed".into();
+                self.rig_drag_end();
             }
             self.drag = None;
         }
@@ -6327,14 +6803,20 @@ impl PolyforgeApp {
             .map(|o| o.id)
             .collect();
         let mut objects = Vec::with_capacity(ids.len());
-        let editing = (self.mode == Mode::Edit)
+        let editing = (self.mode == Mode::Edit && !self.arm_edit())
             .then_some(self.scene.active)
             .flatten();
         let sculpting = self.mode == Mode::Sculpt;
         for id in ids {
-            let gpu = match self.sculpt.as_mut().filter(|s| sculpting && s.object == id) {
-                Some(s) => s.gpu(),
-                None => match self.cached(id) {
+            let weight_gpu = self.weight_gpu(id);
+            let weights = weight_gpu.is_some();
+            let gpu = match (
+                weight_gpu,
+                self.sculpt.as_mut().filter(|s| sculpting && s.object == id),
+            ) {
+                (Some(g), _) => g,
+                (None, Some(s)) => s.gpu(),
+                (None, None) => match self.cached(id) {
                     Some(c) => c.gpu.clone(),
                     None => continue,
                 },
@@ -6389,6 +6871,7 @@ impl PolyforgeApp {
                     rev: t.rev,
                     image: t.image.clone(),
                 }),
+                weights,
             });
         }
         // Drop cache entries for deleted objects.
@@ -6412,7 +6895,7 @@ impl PolyforgeApp {
                 [0.1, 0.1, 0.1, 0.6]
             };
             match &o.kind {
-                ObjectKind::Mesh => {}
+                ObjectKind::Mesh | ObjectKind::Armature(_) => {}
                 ObjectKind::Light(l) => match l.kind {
                     LightKind::Point => {}
                     LightKind::Sun | LightKind::Area => overlay.line(p, p + dir * 2.0, col),
@@ -6533,7 +7016,12 @@ impl PolyforgeApp {
             }
         }
 
+        let mut front = Overlay::default();
+        if self.shot == 0 {
+            self.rig_overlay(&mut front, ppp);
+        }
         let desc = FrameDesc {
+            front,
             view_proj: view.view_proj,
             eye: view.eye,
             forward: view.forward,
@@ -6698,6 +7186,9 @@ impl PolyforgeApp {
             Mode::Object => "Object Mode".to_string(),
             Mode::Sculpt => format!("Sculpt Mode · {}", self.brush.brush.name()),
             Mode::Paint => format!("Texture Paint · {}", self.paint.tool.name()),
+            Mode::Pose => "Pose Mode".to_string(),
+            Mode::Weight => format!("Weight Paint · {}", self.rig.weight_tool.name()),
+            Mode::Edit if self.arm_edit() => "Edit Mode · Bones".to_string(),
             Mode::Edit => format!(
                 "Edit Mode · {}",
                 match self.select_mode {
@@ -7164,6 +7655,7 @@ impl eframe::App for PolyforgeApp {
         self.handle_keys(&ctx);
         self.step_animation(&ctx);
         self.uv_guard();
+        self.rig_guard();
 
         egui::Panel::top("header").show(ui, |ui| {
             ui.add_space(2.0);

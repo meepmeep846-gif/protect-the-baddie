@@ -31,7 +31,7 @@ impl Interp {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Key {
     pub frame: i32,
     pub t: Transform,

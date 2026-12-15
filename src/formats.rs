@@ -26,7 +26,7 @@ pub fn write_stl(scene: &Scene, only_selected: bool) -> Vec<u8> {
         }
         let m = o.transform.matrix();
         let flip = m.determinant() < 0.0;
-        let mesh = o.evaluated_mesh();
+        let mesh = scene.final_mesh(o);
         for t in mesh.triangles() {
             let mut v = t.v.map(|i| m.transform_point3(mesh.positions[i as usize]));
             if flip {
@@ -151,7 +151,7 @@ pub fn write_glb(scene: &Scene, only_selected: bool) -> Vec<u8> {
         if !o.visible || !o.is_mesh() || (only_selected && !scene.selected.contains(&o.id)) {
             continue;
         }
-        let mesh = o.evaluated_mesh();
+        let mesh = scene.final_mesh(o);
         let tris = mesh.triangles();
         if tris.is_empty() {
             continue;

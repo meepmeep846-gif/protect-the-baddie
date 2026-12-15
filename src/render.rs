@@ -30,6 +30,11 @@ pub struct MeshGpuData {
 
 impl MeshGpuData {
     pub fn build(mesh: &Mesh, smooth: bool) -> Self {
+        Self::build_with(mesh, smooth, None)
+    }
+
+    /// Like `build`, with a weight per vertex (0..1) shown as a heat map instead of the UVs.
+    pub fn build_with(mesh: &Mesh, smooth: bool, weights: Option<&[f32]>) -> Self {
         let smooth_normals = mesh.vertex_normals();
         let tris = mesh.triangles();
         let mut data = Vec::with_capacity(tris.len() * 3 * TRI_STRIDE);
@@ -41,7 +46,10 @@ impl MeshGpuData {
                 let sn = smooth_normals[i as usize];
                 let n = if smooth { sn } else { face_normals[f] };
                 let c = mesh.faces[f].iter().position(|&x| x == i).unwrap_or(0);
-                let uv = mesh.corner_uv(f, c);
+                let uv = match weights {
+                    Some(w) => glam::Vec2::new(w.get(i as usize).copied().unwrap_or(0.0), 0.0),
+                    None => mesh.corner_uv(f, c),
+                };
                 data.extend_from_slice(&[
                     p.x, p.y, p.z, n.x, n.y, n.z, sn.x, sn.y, sn.z, uv.x, uv.y,
                 ]);
@@ -102,6 +110,8 @@ pub struct ObjectDraw {
     pub wire: Option<[f32; 4]>,
     /// The color image, which replaces `color`.
     pub texture: Option<TexRef>,
+    /// Weight Paint: the first texture coordinate holds a weight, drawn as a heat map.
+    pub weights: bool,
 }
 
 /// An image to draw with, cached on the GPU by `id` and re-uploaded when `rev` changes.
@@ -153,6 +163,8 @@ pub struct FrameDesc {
     pub depth_unit: f32,
     pub objects: Vec<ObjectDraw>,
     pub overlay: Overlay,
+    /// Drawn on top of everything (bones).
+    pub front: Overlay,
     pub show_grid: bool,
     pub xray: bool,
     pub wireframe: bool,
@@ -240,6 +252,15 @@ void main() {
     if (facing < 0.0) { n = -n; }
     // Image rows start at the top; v = 0 is the bottom of the image.
     vec3 base = u_use_tex > 0.5 ? texture(u_tex, vec2(v_uv.x, 1.0 - v_uv.y)).rgb : u_color.rgb;
+    if (u_use_tex > 1.5) {
+        // Weight heat map: blue 0, cyan, green, yellow, red 1.
+        float w = clamp(v_uv.x, 0.0, 1.0);
+        vec3 h = w < 0.25 ? mix(vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 1.0), w * 4.0)
+               : w < 0.5 ? mix(vec3(0.0, 1.0, 1.0), vec3(0.0, 1.0, 0.0), (w - 0.25) * 4.0)
+               : w < 0.75 ? mix(vec3(0.0, 1.0, 0.0), vec3(1.0, 1.0, 0.0), (w - 0.5) * 4.0)
+               : mix(vec3(1.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0), (w - 0.75) * 4.0);
+        base = pow(h, vec3(2.2)) * 0.9;
+    }
     float key = max(dot(n, u_key), 0.0);
     float fill = max(dot(n, u_fill), 0.0);
     vec3 hemi = mix(vec3(0.20, 0.19, 0.18), vec3(0.42, 0.45, 0.50), n.z * 0.5 + 0.5);
@@ -917,67 +938,79 @@ impl Renderer {
                 gl.disable(glow::DEPTH_TEST);
             }
             gl.depth_mask(false);
-            if !frame.overlay.tris.is_empty() {
+            self.draw_overlay(gl, &frame.overlay, &vpa, viewport, ppp, frame.depth_unit);
+            if !frame.front.lines.is_empty()
+                || !frame.front.tris.is_empty()
+                || !frame.front.points.is_empty()
+            {
+                gl.disable(glow::DEPTH_TEST);
+                self.draw_overlay(gl, &frame.front, &vpa, viewport, ppp, frame.depth_unit);
+            }
+            gl.depth_mask(true);
+            gl.disable(glow::DEPTH_TEST);
+            gl.bind_vertex_array(None);
+            gl.use_program(None);
+        }
+    }
+
+    unsafe fn draw_overlay(
+        &self,
+        gl: &glow::Context,
+        overlay: &Overlay,
+        vpa: &[f32; 16],
+        viewport: [f32; 2],
+        ppp: f32,
+        depth_unit: f32,
+    ) {
+        unsafe {
+            let lp = self.line_prog;
+            if !overlay.tris.is_empty() {
                 let p = self.flat_prog;
                 gl.use_program(Some(p));
-                Self::upload_dynamic(gl, &self.tris, &frame.overlay.tris);
-                gl.uniform_matrix_4_f32_slice(self.uloc(gl, p, "u_mvp").as_ref(), false, &vpa);
-                gl.uniform_1_f32(
-                    self.uloc(gl, p, "u_bias").as_ref(),
-                    0.001 * frame.depth_unit,
-                );
+                Self::upload_dynamic(gl, &self.tris, &overlay.tris);
+                gl.uniform_matrix_4_f32_slice(self.uloc(gl, p, "u_mvp").as_ref(), false, vpa);
+                gl.uniform_1_f32(self.uloc(gl, p, "u_bias").as_ref(), 0.001 * depth_unit);
                 gl.bind_vertex_array(Some(self.tris.vao));
                 gl.draw_arrays(
                     glow::TRIANGLES,
                     0,
-                    (frame.overlay.tris.len() / OVERLAY_TRI_STRIDE) as i32,
+                    (overlay.tris.len() / OVERLAY_TRI_STRIDE) as i32,
                 );
             }
-            if !frame.overlay.lines.is_empty() {
+            if !overlay.lines.is_empty() {
                 gl.use_program(Some(lp));
-                Self::upload_dynamic(gl, &self.lines, &frame.overlay.lines);
-                gl.uniform_matrix_4_f32_slice(self.uloc(gl, lp, "u_mvp").as_ref(), false, &vpa);
+                Self::upload_dynamic(gl, &self.lines, &overlay.lines);
+                gl.uniform_matrix_4_f32_slice(self.uloc(gl, lp, "u_mvp").as_ref(), false, vpa);
                 gl.uniform_1_f32(self.uloc(gl, lp, "u_width").as_ref(), 1.6 * ppp);
-                gl.uniform_1_f32(
-                    self.uloc(gl, lp, "u_bias").as_ref(),
-                    0.002 * frame.depth_unit,
-                );
+                gl.uniform_1_f32(self.uloc(gl, lp, "u_bias").as_ref(), 0.002 * depth_unit);
                 gl.uniform_4_f32_slice(self.uloc(gl, lp, "u_tint").as_ref(), &[1.0; 4]);
                 gl.bind_vertex_array(Some(self.lines.vao));
                 gl.draw_arrays_instanced(
                     glow::TRIANGLES,
                     0,
                     6,
-                    (frame.overlay.lines.len() / LINE_STRIDE) as i32,
+                    (overlay.lines.len() / LINE_STRIDE) as i32,
                 );
             }
-            if !frame.overlay.points.is_empty() {
+            if !overlay.points.is_empty() {
                 let p = self.point_prog;
                 gl.use_program(Some(p));
-                Self::upload_dynamic(gl, &self.points, &frame.overlay.points);
-                gl.uniform_matrix_4_f32_slice(self.uloc(gl, p, "u_mvp").as_ref(), false, &vpa);
+                Self::upload_dynamic(gl, &self.points, &overlay.points);
+                gl.uniform_matrix_4_f32_slice(self.uloc(gl, p, "u_mvp").as_ref(), false, vpa);
                 gl.uniform_2_f32(
                     self.uloc(gl, p, "u_viewport").as_ref(),
                     viewport[0],
                     viewport[1],
                 );
-                gl.uniform_1_f32(
-                    self.uloc(gl, p, "u_bias").as_ref(),
-                    0.004 * frame.depth_unit,
-                );
+                gl.uniform_1_f32(self.uloc(gl, p, "u_bias").as_ref(), 0.004 * depth_unit);
                 gl.bind_vertex_array(Some(self.points.vao));
                 gl.draw_arrays_instanced(
                     glow::TRIANGLES,
                     0,
                     6,
-                    (frame.overlay.points.len() / POINT_STRIDE) as i32,
+                    (overlay.points.len() / POINT_STRIDE) as i32,
                 );
             }
-
-            gl.depth_mask(true);
-            gl.disable(glow::DEPTH_TEST);
-            gl.bind_vertex_array(None);
-            gl.use_program(None);
         }
     }
 
@@ -1033,10 +1066,20 @@ impl Renderer {
                 gl.uniform_4_f32_slice(self.uloc(gl, p, "u_color").as_ref(), &c);
                 gl.uniform_1_f32(self.uloc(gl, p, "u_rough").as_ref(), o.roughness);
                 gl.uniform_1_f32(self.uloc(gl, p, "u_metal").as_ref(), o.metallic);
-                let tex = o.texture.as_ref().and_then(|t| self.textures.get(&t.id));
+                let tex = o
+                    .texture
+                    .as_ref()
+                    .filter(|_| !o.weights)
+                    .and_then(|t| self.textures.get(&t.id));
                 gl.uniform_1_f32(
                     self.uloc(gl, p, "u_use_tex").as_ref(),
-                    if tex.is_some() { 1.0 } else { 0.0 },
+                    if o.weights {
+                        2.0
+                    } else if tex.is_some() {
+                        1.0
+                    } else {
+                        0.0
+                    },
                 );
                 if let Some(t) = tex {
                     gl.active_texture(glow::TEXTURE0);

@@ -475,7 +475,7 @@ impl PolyforgeApp {
         view: &ViewInfo,
         screen: Vec2,
     ) -> Option<(Vec3, Vec3, glam::Mat4)> {
-        let id = if self.mode == Mode::Paint {
+        let id = if matches!(self.mode, Mode::Paint | Mode::Weight) {
             self.scene.active?
         } else {
             self.sculpt.as_ref()?.object
@@ -497,6 +497,9 @@ impl PolyforgeApp {
         };
         if self.mode == Mode::Paint {
             return self.paint_mesh().is_some_and(|m| m.raycast(o, d).is_some());
+        }
+        if self.mode == Mode::Weight {
+            return self.weight_hit(o, d).is_some();
         }
         self.sculpt
             .as_ref()
@@ -525,6 +528,17 @@ impl PolyforgeApp {
             } else {
                 Brush::Draw
             };
+            invert = false;
+        }
+        if self.mode == Mode::Weight {
+            match self.rig.weight_tool {
+                super::rig_ui::WeightTool::Sample => {
+                    self.weight_sample(to_vec2(pos), view);
+                    return;
+                }
+                super::rig_ui::WeightTool::Blur => brush = Brush::Smooth,
+                super::rig_ui::WeightTool::Draw => brush = Brush::Draw,
+            }
             invert = false;
         }
         let smooth_held = self.quick_held(QuickButton::Smooth);
@@ -616,6 +630,10 @@ impl PolyforgeApp {
     fn dab_at(&mut self, screen: Vec2, pressure: f32, view: &ViewInfo) {
         if self.mode == Mode::Paint {
             self.paint_dab(screen, pressure, view);
+            return;
+        }
+        if self.mode == Mode::Weight {
+            self.weight_dab(screen, pressure, view);
             return;
         }
         let Some((lo, ld, m)) = self.local_ray(view, screen) else {
@@ -796,11 +814,14 @@ impl PolyforgeApp {
             (self.mouse_hover, false)
         };
         let Some(pos) = pos else { return };
-        let painting = self.mode == Mode::Paint;
+        let painting = matches!(self.mode, Mode::Paint | Mode::Weight);
         let brush = self.stroke.as_ref().map_or_else(
             || {
                 if self.quick_active(QuickButton::Smooth)
-                    || (painting && self.paint.tool == crate::paint::PaintTool::Blur)
+                    || (self.mode == Mode::Paint
+                        && self.paint.tool == crate::paint::PaintTool::Blur)
+                    || (self.mode == Mode::Weight
+                        && self.rig.weight_tool == super::rig_ui::WeightTool::Blur)
                 {
                     Brush::Smooth
                 } else if painting {
@@ -821,7 +842,10 @@ impl PolyforgeApp {
                 r *= self.brush.shape_pressure(st.pressure).max(0.1);
             }
         }
-        let color = if self.mode == Mode::Paint && brush != Brush::Smooth {
+        let color = if self.mode == Mode::Weight && brush != Brush::Smooth {
+            let [r, g, b] = super::rig_ui::heat(if invert { 0.0 } else { self.rig.weight });
+            Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
+        } else if self.mode == Mode::Paint && brush != Brush::Smooth {
             let c = if invert {
                 self.paint.color2
             } else {
@@ -889,7 +913,10 @@ impl PolyforgeApp {
                             ui.vertical(|ui| {
                                 ui.small("Str.");
                                 let painting = self.mode == Mode::Paint;
-                                let strength = if painting {
+                                let weighting = self.mode == Mode::Weight;
+                                let strength = if weighting {
+                                    &mut self.rig.weight_strength
+                                } else if painting {
                                     &mut self.paint.strength
                                 } else {
                                     self.brush.strength_mut()
@@ -899,13 +926,27 @@ impl PolyforgeApp {
                                         .vertical()
                                         .show_value(false),
                                 );
-                                let shown = if painting {
+                                let shown = if weighting {
+                                    self.rig.weight_strength
+                                } else if painting {
                                     self.paint.strength
                                 } else {
                                     self.brush.strength(self.brush.brush)
                                 };
                                 ui.small(format!("{shown:.2}"));
                             });
+                            if self.mode == Mode::Weight {
+                                ui.vertical(|ui| {
+                                    ui.small("Wt.");
+                                    ui.add(
+                                        egui::Slider::new(&mut self.rig.weight, 0.0..=1.0)
+                                            .vertical()
+                                            .show_value(false),
+                                    )
+                                    .on_hover_text("The weight that Draw paints");
+                                    ui.small(format!("{:.2}", self.rig.weight));
+                                });
+                            }
                         });
                         ui.add_space(4.0);
                         if self.mode == Mode::Paint {
@@ -916,11 +957,18 @@ impl PolyforgeApp {
                             });
                         }
                         let painting = self.mode == Mode::Paint;
+                        let weighting = self.mode == Mode::Weight;
                         for (b, icon, label, tip) in [
                             (
                                 QuickButton::Smooth,
                                 Icon::Smooth,
-                                if painting { "Soften" } else { "Smooth" },
+                                if weighting {
+                                    "Blur"
+                                } else if painting {
+                                    "Soften"
+                                } else {
+                                    "Smooth"
+                                },
                                 if painting {
                                     "Hold with a finger while painting to soften, or tap to switch on and off. (Shift)"
                                 } else {
@@ -930,7 +978,13 @@ impl PolyforgeApp {
                             (
                                 QuickButton::Invert,
                                 Icon::Invert,
-                                if painting { "2nd color" } else { "Invert" },
+                                if weighting {
+                                    "Erase"
+                                } else if painting {
+                                    "2nd color"
+                                } else {
+                                    "Invert"
+                                },
                                 if painting {
                                     "Hold with a finger to paint with the second color, or tap to switch. (Ctrl)"
                                 } else {

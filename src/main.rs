@@ -16,6 +16,7 @@ mod paint;
 mod pen;
 mod raytrace;
 mod render;
+mod rig;
 mod scene;
 mod sculpt;
 mod store;
