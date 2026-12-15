@@ -2,10 +2,13 @@
 
 mod app;
 mod camera;
+mod csg;
 mod draw;
 mod esp;
+mod formats;
 mod io;
 mod mesh;
+mod meshops;
 mod net;
 mod pen;
 mod render;

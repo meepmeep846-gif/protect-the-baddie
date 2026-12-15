@@ -51,6 +51,11 @@ pub enum Icon {
     Mirror,
     Align,
     Invert,
+    Bevel,
+    LoopCut,
+    Knife,
+    Boolean,
+    Proportional,
     // View toggles and selection modes
     XRay,
     Wire,
@@ -801,6 +806,63 @@ fn draw(pen: Pen, icon: Icon, a: Anim) {
             ] {
                 pen.faded(0.6).line(&[(x, y), (x + dx * k, y + dy * k)]);
             }
+        }
+        Icon::Bevel => {
+            let k = 6.0 + 1.5 * h + 1.0 * pulse;
+            let pts = [(4.0, 20.0), (4.0, 4.0 + k), (4.0 + k, 4.0), (20.0, 4.0)];
+            pen.line(&pts);
+            pen.fill(
+                &[
+                    (4.0, 4.0 + k),
+                    (4.0 + k, 4.0),
+                    (20.0, 4.0),
+                    (20.0, 20.0),
+                    (4.0, 20.0),
+                ],
+                0.18,
+            );
+            pen.faded(0.45)
+                .line(&[(4.0, 4.0 + k), (4.0, 4.0), (4.0 + k, 4.0)]);
+            pen.thick(1.6).line(&[(4.0, 4.0 + k), (4.0 + k, 4.0)]);
+        }
+        Icon::LoopCut => {
+            pen.rect(4.0, 4.0, 20.0, 20.0);
+            let x = 12.0 + 3.0 * (h - 0.5) * 0.8 + 2.0 * pulse;
+            pen.thick(1.5).line(&[(x, 2.5), (x, 21.5)]);
+            pen.faded(0.5).line(&[(4.0, 12.0), (20.0, 12.0)]);
+        }
+        Icon::Knife => {
+            let p = pen.rotated(-0.25 * h - 0.3 * pulse, 12.0, 12.0);
+            p.closed(&[
+                (5.0, 19.0),
+                (15.0, 6.0),
+                (18.5, 4.0),
+                (17.5, 8.0),
+                (8.0, 20.0),
+            ]);
+            p.fill(
+                &[
+                    (5.0, 19.0),
+                    (15.0, 6.0),
+                    (18.5, 4.0),
+                    (17.5, 8.0),
+                    (8.0, 20.0),
+                ],
+                0.25,
+            );
+            pen.faded(0.55).line(&[(3.0, 22.0), (21.0, 13.0)]);
+        }
+        Icon::Boolean => {
+            let k = 1.5 * h + 1.5 * pulse;
+            pen.circle(9.0 + k * 0.3, 10.0, 5.5);
+            pen.rect(10.0 - k * 0.3, 11.0, 20.0 - k * 0.3, 20.5);
+            pen.rect_fill(10.0 - k * 0.3, 11.0, 14.5, 15.5, 0.45);
+        }
+        Icon::Proportional => {
+            let r = 7.5 + 1.5 * h + 1.5 * pulse;
+            pen.faded(0.5).circle(12.0, 12.0, r);
+            pen.faded(0.8).circle(12.0, 12.0, r * 0.55);
+            pen.dot(12.0, 12.0, 2.3);
         }
         Icon::Subdivide => {
             pen.rect(4.0, 4.0, 20.0, 20.0);
