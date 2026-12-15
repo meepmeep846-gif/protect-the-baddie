@@ -1,5 +1,5 @@
-//! "Liquid glass" interface pieces: translucent buttons, chips, panels and a segmented control
-//! with soft highlights, plus a set of animated vector icons.
+//! The interface pieces: flat buttons, chips, panels and a segmented control (solid surfaces,
+//! no gloss or highlights), plus a set of animated vector icons.
 //!
 //! Everything is drawn with egui shapes (no images, no fonts), so it stays crisp at any size
 //! and costs almost nothing. Animations only run while something changes (hover, press,
@@ -7,11 +7,17 @@
 
 use std::f32::consts::{PI, TAU};
 
-use egui::epaint::{CornerRadius, Mesh, Shadow};
+use egui::epaint::{CornerRadius, Shadow};
 use egui::{Color32, FontId, Id, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2};
 
 /// The accent for active tools: the app's warm orange.
-pub const ACCENT: Color32 = Color32::from_rgb(255, 150, 50);
+pub const ACCENT: Color32 = Color32::from_rgb(218, 118, 38);
+/// Flat surfaces: buttons at rest, under the pointer, while pressed.
+pub const SURFACE: Color32 = Color32::from_rgb(50, 51, 57);
+const SURFACE_HOVER: Color32 = Color32::from_rgb(62, 64, 71);
+const SURFACE_PRESSED: Color32 = Color32::from_rgb(40, 41, 46);
+/// Floating panels.
+pub const PANEL: Color32 = Color32::from_rgb(34, 35, 40);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
@@ -162,49 +168,6 @@ fn white(a: u8) -> Color32 {
     Color32::from_white_alpha(a)
 }
 
-/// Outline of a rounded rectangle, clockwise on screen.
-fn rounded_points(rect: Rect, r: f32) -> Vec<Pos2> {
-    let r = r.min(rect.width() * 0.5).min(rect.height() * 0.5).max(0.0);
-    let seg = 7;
-    let corners = [
-        (Pos2::new(rect.min.x + r, rect.min.y + r), PI),
-        (Pos2::new(rect.max.x - r, rect.min.y + r), PI * 1.5),
-        (Pos2::new(rect.max.x - r, rect.max.y - r), 0.0),
-        (Pos2::new(rect.min.x + r, rect.max.y - r), PI * 0.5),
-    ];
-    let mut pts = Vec::with_capacity(4 * (seg + 1));
-    for (c, a0) in corners {
-        for i in 0..=seg {
-            let a = a0 + PI * 0.5 * i as f32 / seg as f32;
-            pts.push(c + Vec2::new(a.cos(), a.sin()) * r);
-        }
-    }
-    pts
-}
-
-/// A rounded rectangle filled with a vertical gradient.
-fn gradient_shape(rect: Rect, r: f32, top: Color32, bottom: Color32) -> Shape {
-    if rect.height() <= 0.0 || (top.a() == 0 && bottom.a() == 0) {
-        return Shape::Noop;
-    }
-    let pts = rounded_points(rect, r);
-    let color_at = |p: Pos2| lerp_color(top, bottom, (p.y - rect.min.y) / rect.height());
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(rect.center(), color_at(rect.center()));
-    for &p in &pts {
-        mesh.colored_vertex(p, color_at(p));
-    }
-    let n = pts.len() as u32;
-    for i in 0..n {
-        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
-    }
-    Shape::mesh(mesh)
-}
-
-fn gradient_rect(painter: &Painter, rect: Rect, r: f32, top: Color32, bottom: Color32) {
-    painter.add(gradient_shape(rect, r, top, bottom));
-}
-
 fn shadow_shape(rect: Rect, r: f32, offset_y: i8, blur: u8, color: Color32) -> Shape {
     let shadow = Shadow {
         offset: [0, offset_y],
@@ -217,134 +180,28 @@ fn shadow_shape(rect: Rect, r: f32, offset_y: i8, blur: u8, color: Color32) -> S
         .into()
 }
 
-fn soft_shadow(painter: &Painter, rect: Rect, r: f32, offset_y: i8, blur: u8, color: Color32) {
-    painter.add(shadow_shape(rect, r, offset_y, blur, color));
+fn corner(r: f32) -> CornerRadius {
+    CornerRadius::same(r.round().clamp(0.0, 255.0) as u8)
 }
 
-/// The top edge of a rounded rectangle (both top corners), as an open line.
-fn top_rim_shape(rect: Rect, r: f32, stroke: Stroke) -> Shape {
-    let pts = rounded_points(rect, r);
-    let half = pts.len() / 2;
-    Shape::line(pts[..half].to_vec(), stroke)
-}
-
-/// The bottom edge of a rounded rectangle, as an open line.
-fn bottom_rim_shape(rect: Rect, r: f32, stroke: Stroke) -> Shape {
-    let pts = rounded_points(rect, r);
-    let half = pts.len() / 2;
-    Shape::line(pts[half..].to_vec(), stroke)
-}
-
-/// The glass body: shadow, tinted translucent fill, sheen and a bright rim.
-#[allow(clippy::too_many_arguments)]
-fn glass_body(
-    painter: &Painter,
-    rect: Rect,
-    r: f32,
-    tint: Color32,
-    tint_amount: f32,
-    hover: f32,
-    pressed: f32,
-    shadow: bool,
-) {
-    if shadow {
-        soft_shadow(
-            painter,
+/// A flat widget body: one solid color (the accent when selected) and a hairline border.
+fn flat_body(painter: &Painter, rect: Rect, r: f32, selected: f32, hover: f32, pressed: f32) {
+    let base = lerp_color(SURFACE, SURFACE_HOVER, hover);
+    let base = lerp_color(base, SURFACE_PRESSED, pressed);
+    let fill = lerp_color(base, ACCENT, selected);
+    painter.rect_filled(rect, corner(r), fill);
+    if selected < 0.5 {
+        painter.rect_stroke(
             rect,
-            r,
-            (4.0 - 3.0 * pressed) as i8,
-            (12.0 - 6.0 * pressed) as u8,
-            Color32::from_black_alpha(70),
+            corner(r),
+            Stroke::new(1.0, white((14.0 + 10.0 * hover) as u8)),
+            egui::StrokeKind::Inside,
         );
     }
-    if tint_amount > 0.01 {
-        soft_shadow(
-            painter,
-            rect,
-            r,
-            0,
-            18,
-            tint.gamma_multiply(0.45 * tint_amount),
-        );
-    }
-    // Smoky glass, a touch lighter at the top.
-    let base_top = Color32::from_rgba_unmultiplied(70, 72, 80, (120.0 + 30.0 * hover) as u8);
-    let base_bottom = Color32::from_rgba_unmultiplied(28, 29, 34, (140.0 + 20.0 * hover) as u8);
-    gradient_rect(painter, rect, r, base_top, base_bottom);
-    if tint_amount > 0.01 {
-        let t = tint_amount;
-        let top = Color32::from_rgba_unmultiplied(
-            tint.r().saturating_add(30),
-            tint.g().saturating_add(30),
-            tint.b().saturating_add(30),
-            (150.0 * t) as u8,
-        );
-        let bottom = Color32::from_rgba_unmultiplied(
-            (tint.r() as f32 * 0.75) as u8,
-            (tint.g() as f32 * 0.6) as u8,
-            (tint.b() as f32 * 0.5) as u8,
-            (130.0 * t) as u8,
-        );
-        gradient_rect(painter, rect, r, top, bottom);
-    }
-    // Specular sheen over the top half.
-    let sheen = Rect::from_min_max(
-        rect.min + Vec2::splat(1.0),
-        Pos2::new(rect.max.x - 1.0, rect.center().y),
-    );
-    gradient_rect(
-        painter,
-        sheen,
-        (r - 1.0).max(0.0),
-        white((34.0 + 26.0 * hover + 20.0 * tint_amount) as u8),
-        white(0),
-    );
-    // Rim: faint all around, bright along the top edge, a soft glow along the bottom.
-    let rim = CornerRadius::same(r.round().clamp(0.0, 255.0) as u8);
-    painter.rect_stroke(
-        rect,
-        rim,
-        Stroke::new(1.0, white((46.0 + 30.0 * hover) as u8)),
-        egui::StrokeKind::Inside,
-    );
-    painter.add(top_rim_shape(
-        rect.shrink(0.6),
-        r,
-        Stroke::new(1.2, white((110.0 + 60.0 * hover) as u8)),
-    ));
-    painter.add(bottom_rim_shape(
-        rect.shrink(1.2),
-        r,
-        Stroke::new(1.0, white(26)),
-    ));
-}
-
-/// A light band that sweeps across a button once when the pointer arrives.
-fn sweep(painter: &Painter, rect: Rect, r: f32, t: f32) {
-    if t <= 0.02 || t >= 0.98 {
-        return;
-    }
-    let clip = rect.shrink(r * 0.3);
-    let x = egui::lerp(
-        rect.min.x - rect.height()..=rect.max.x + rect.height() * 0.3,
-        t,
-    );
-    let w = rect.height() * 0.35;
-    let a = (60.0 * (t * PI).sin()) as u8;
-    painter.with_clip_rect(clip).add(Shape::convex_polygon(
-        vec![
-            Pos2::new(x, rect.max.y),
-            Pos2::new(x + w, rect.max.y),
-            Pos2::new(x + w + rect.height() * 0.6, rect.min.y),
-            Pos2::new(x + rect.height() * 0.6, rect.min.y),
-        ],
-        white(a),
-        Stroke::NONE,
-    ));
 }
 
 /// Hover, press, selection and click animation values for a widget.
-fn widget_anim(ui: &Ui, response: &Response, selected: bool) -> (Anim, f32, f32) {
+fn widget_anim(ui: &Ui, response: &Response, selected: bool) -> (Anim, f32) {
     let ctx = ui.ctx();
     let id = response.id;
     let hovered = response.hovered() && response.enabled();
@@ -355,11 +212,6 @@ fn widget_anim(ui: &Ui, response: &Response, selected: bool) -> (Anim, f32, f32)
         0.07,
     );
     let sel = ctx.animate_bool_with_time(id.with("glass_s"), selected, 0.22);
-    let sweep_t = ctx.animate_value_with_time(
-        id.with("glass_sw"),
-        if hovered { 1.0 } else { 0.0 },
-        if hovered { 0.55 } else { 0.0 },
-    );
     let now = ctx.input(|i| i.time);
     let click_key = id.with("glass_click");
     if response.clicked() {
@@ -383,19 +235,12 @@ fn widget_anim(ui: &Ui, response: &Response, selected: bool) -> (Anim, f32, f32)
             click,
         },
         pressed,
-        sweep_t,
     )
 }
 
-/// How much a widget is scaled for hover, press and the little bounce after a tap.
-fn bounce_scale(anim: &Anim, pressed: f32) -> f32 {
-    let spring = if anim.click < 1.0 {
-        let t = anim.click;
-        (t * PI * 2.0).sin() * (1.0 - t).powi(2) * 0.07
-    } else {
-        0.0
-    };
-    1.0 + 0.035 * anim.hover - 0.08 * pressed + spring
+/// Widgets sink in a little while pressed.
+fn press_scale(pressed: f32) -> f32 {
+    1.0 - 0.05 * pressed
 }
 
 // ----------------------------------------------------------------------
@@ -423,22 +268,11 @@ pub fn button_enabled(
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    let (anim, pressed, sweep_t) = widget_anim(ui, &response, selected);
-    let scale = bounce_scale(&anim, pressed);
-    let r_rect = Rect::from_center_size(rect.center(), rect.size() * scale);
-    let radius = (r_rect.height().min(r_rect.width()) * 0.3).min(16.0);
+    let (anim, pressed) = widget_anim(ui, &response, selected);
+    let r_rect = Rect::from_center_size(rect.center(), rect.size() * press_scale(pressed));
+    let radius = (r_rect.height().min(r_rect.width()) * 0.22).min(12.0);
     let painter = ui.painter();
-    glass_body(
-        painter,
-        r_rect,
-        radius,
-        ACCENT,
-        anim.selected,
-        anim.hover,
-        pressed,
-        true,
-    );
-    sweep(painter, r_rect, radius, sweep_t);
+    flat_body(painter, r_rect, radius, anim.selected, anim.hover, pressed);
 
     let alpha = if enabled { 1.0 } else { 0.35 };
     let has_caption = !caption.is_empty() && size.y >= 44.0;
@@ -512,22 +346,10 @@ pub fn chip_enabled(
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    let (anim, pressed, sweep_t) = widget_anim(ui, &response, on);
-    let scale = bounce_scale(&anim, pressed);
-    let r_rect = Rect::from_center_size(rect.center(), rect.size() * scale);
+    let (anim, pressed) = widget_anim(ui, &response, on);
+    let r_rect = Rect::from_center_size(rect.center(), rect.size() * press_scale(pressed));
     let painter = ui.painter();
-    let radius = r_rect.height() * 0.5;
-    glass_body(
-        painter,
-        r_rect,
-        radius,
-        ACCENT,
-        anim.selected,
-        anim.hover,
-        pressed,
-        false,
-    );
-    sweep(painter, r_rect, radius, sweep_t);
+    flat_body(painter, r_rect, 9.0, anim.selected, anim.hover, pressed);
     let alpha = if enabled { 1.0 } else { 0.35 };
     let content_w = icon_w + gap + galley.size().x;
     let mut x = r_rect.center().x - content_w * 0.5;
@@ -564,7 +386,7 @@ pub fn segmented(ui: &mut Ui, id: Id, items: &[(Icon, &str)], current: usize) ->
     let total: f32 = widths.iter().sum::<f32>() + 8.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(total, h), Sense::hover());
     let painter = ui.painter().clone();
-    glass_body(&painter, rect, h * 0.5, ACCENT, 0.0, 0.0, 0.0, false);
+    flat_body(&painter, rect, 10.0, 0.0, 0.0, 0.0);
 
     let ctx = ui.ctx().clone();
     let pos = ctx.animate_value_with_time(id.with("seg_pos"), current as f32, 0.28);
@@ -581,16 +403,7 @@ pub fn segmented(ui: &mut Ui, id: Id, items: &[(Icon, &str)], current: usize) ->
     let px = egui::lerp(x0[i]..=x0[j], f);
     let pw = egui::lerp(widths[i]..=widths[j], f);
     let pill = Rect::from_min_size(Pos2::new(px, rect.min.y + 3.0), Vec2::new(pw, h - 6.0));
-    glass_body(
-        &painter,
-        pill,
-        pill.height() * 0.5,
-        ACCENT,
-        1.0,
-        0.0,
-        0.0,
-        true,
-    );
+    painter.rect_filled(pill, corner(7.0), ACCENT);
 
     let mut clicked = None;
     for (k, ((icon, text), w)) in items.iter().zip(&widths).enumerate() {
@@ -599,7 +412,7 @@ pub fn segmented(ui: &mut Ui, id: Id, items: &[(Icon, &str)], current: usize) ->
         if r.clicked() {
             clicked = Some(k);
         }
-        let (anim, _, _) = widget_anim(ui, &r, k == current);
+        let (anim, _) = widget_anim(ui, &r, k == current);
         let galley = painter.layout_no_wrap((*text).to_owned(), font.clone(), Color32::PLACEHOLDER);
         let cw = 20.0 + 6.0 + galley.size().x;
         let cx = seg.center().x - cw * 0.5;
@@ -608,40 +421,28 @@ pub fn segmented(ui: &mut Ui, id: Id, items: &[(Icon, &str)], current: usize) ->
         painter.galley(
             Pos2::new(cx + 26.0, seg.center().y - galley.size().y * 0.5),
             galley,
-            white(if k == current { 255 } else { 210 }),
+            white(if k == current { 255 } else { 200 }),
         );
     }
     clicked
 }
 
-/// Background for a floating glass panel, as one shape (so it can be put under content that is
-/// laid out first).
+/// Background for a floating panel, as one shape (so it can be put under content that is laid
+/// out first): a solid surface, a hairline border and a soft shadow to lift it off the view.
 pub fn panel_shape(rect: Rect, radius: f32) -> Shape {
-    let rim = CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
-    let sheen = Rect::from_min_max(
-        rect.min + Vec2::splat(1.0),
-        Pos2::new(rect.max.x - 1.0, rect.min.y + rect.height().min(120.0)),
-    );
     Shape::Vec(vec![
-        shadow_shape(rect, radius, 8, 28, Color32::from_black_alpha(90)),
-        gradient_shape(
-            rect,
-            radius,
-            Color32::from_rgba_unmultiplied(60, 62, 70, 125),
-            Color32::from_rgba_unmultiplied(22, 23, 28, 160),
-        ),
-        gradient_shape(sheen, radius - 1.0, white(26), white(0)),
+        shadow_shape(rect, radius, 4, 16, Color32::from_black_alpha(70)),
+        Shape::rect_filled(rect, corner(radius), PANEL.gamma_multiply(0.97)),
         Shape::rect_stroke(
             rect,
-            rim,
-            Stroke::new(1.0, white(50)),
+            corner(radius),
+            Stroke::new(1.0, white(16)),
             egui::StrokeKind::Inside,
         ),
-        top_rim_shape(rect.shrink(0.6), radius, Stroke::new(1.2, white(120))),
     ])
 }
 
-/// A thin divider line for glass panels.
+/// A thin divider line for floating panels.
 pub fn divider(ui: &mut Ui, w: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 9.0), Sense::hover());
     let y = rect.center().y;
@@ -650,7 +451,7 @@ pub fn divider(ui: &mut Ui, w: f32) {
             Pos2::new(rect.min.x + 6.0, y),
             Pos2::new(rect.max.x - 6.0, y),
         ],
-        Stroke::new(1.0, white(38)),
+        Stroke::new(1.0, white(22)),
     );
 }
 
@@ -820,7 +621,7 @@ impl<'a> Pen<'a> {
     }
 }
 
-/// Paints `icon` into `rect`, with a soft shadow under it for depth.
+/// Paints `icon` into `rect`.
 pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, anim: Anim) {
     let s = rect.width().min(rect.height()) / 24.0;
     let pen = Pen {
@@ -830,11 +631,10 @@ pub fn paint_icon(painter: &Painter, icon: Icon, rect: Rect, color: Color32, ani
         rot: 0.0,
         pivot: (12.0, 12.0),
         off: (0.0, 0.0),
-        col: Color32::from_black_alpha((color.a() as f32 * 0.32) as u8),
+        col: color,
         w: (1.75 * s).max(1.1),
     };
-    draw(pen.moved(0.0, 0.9), icon, anim);
-    draw(Pen { col: color, ..pen }, icon, anim);
+    draw(pen, icon, anim);
 }
 
 fn draw(pen: Pen, icon: Icon, a: Anim) {

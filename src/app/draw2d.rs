@@ -372,10 +372,12 @@ impl Studio {
         if r.width() < 10.0 {
             return;
         }
-        let z = ((r.width() - 120.0) / self.d.width as f32)
+        // Leave room on the left for the tool panel.
+        let tools = 130.0;
+        let z = ((r.width() - tools - 30.0) / self.d.width as f32)
             .min((r.height() - 40.0) / self.d.height as f32);
         self.zoom = z.max(0.02);
-        self.pan = Vec2::new(36.0, 0.0);
+        self.pan = Vec2::new(tools * 0.5, 0.0);
         self.fit = false;
     }
 
@@ -1725,32 +1727,45 @@ impl Studio {
             .fixed_pos(canvas.left_top() + Vec2::new(10.0, 10.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                let size = if canvas.height() > 700.0 { 52.0 } else { 44.0 };
-                let rows = 7;
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::splat(4.0);
-                    for col in 0..2 {
-                        ui.vertical(|ui| {
+                egui::Frame::new()
+                    .fill(glass::PANEL)
+                    .stroke(EStroke::new(1.0, Color32::from_white_alpha(16)))
+                    .corner_radius(14)
+                    .inner_margin(6)
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 4],
+                        blur: 16,
+                        spread: 0,
+                        color: Color32::from_black_alpha(70),
+                    })
+                    .show(ui, |ui| {
+                        let size = if canvas.height() > 700.0 { 52.0 } else { 44.0 };
+                        let rows = 7;
+                        ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::splat(4.0);
-                            for (tool, icon, name, hint) in
-                                Tool::ALL.iter().skip(col * rows).take(rows)
-                            {
-                                if glass::button(
-                                    ui,
-                                    *icon,
-                                    name,
-                                    self.set.tool == *tool,
-                                    Vec2::splat(size),
-                                )
-                                .on_hover_text(*hint)
-                                .clicked()
-                                {
-                                    self.set_tool(*tool);
-                                }
+                            for col in 0..2 {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::splat(4.0);
+                                    for (tool, icon, name, hint) in
+                                        Tool::ALL.iter().skip(col * rows).take(rows)
+                                    {
+                                        if glass::button(
+                                            ui,
+                                            *icon,
+                                            name,
+                                            self.set.tool == *tool,
+                                            Vec2::splat(size),
+                                        )
+                                        .on_hover_text(*hint)
+                                        .clicked()
+                                        {
+                                            self.set_tool(*tool);
+                                        }
+                                    }
+                                });
                             }
                         });
-                    }
-                });
+                    });
             });
     }
 
@@ -2154,26 +2169,16 @@ impl Studio {
             let active = li == self.d.active_layer;
             ui.horizontal(|ui| {
                 let l = &mut self.d.layers[li];
-                let eye = if l.visible { "👁" } else { "–" };
                 if ui
-                    .add(
-                        egui::Button::new(eye)
-                            .selected(l.visible)
-                            .min_size(Vec2::new(30.0, 28.0)),
-                    )
+                    .add(icon_toggle("👁", l.visible))
                     .on_hover_text("Show / hide")
                     .clicked()
                 {
                     l.visible = !l.visible;
                     self.edits += 1;
                 }
-                let lock = if l.locked { "🔒" } else { "🔓" };
                 if ui
-                    .add(
-                        egui::Button::new(lock)
-                            .selected(l.locked)
-                            .min_size(Vec2::new(30.0, 28.0)),
-                    )
+                    .add(icon_toggle(if l.locked { "🔒" } else { "🔓" }, l.locked))
                     .on_hover_text("Lock / unlock")
                     .clicked()
                 {
@@ -2209,11 +2214,7 @@ impl Studio {
                 }
                 let l = &mut self.d.layers[li];
                 if ui
-                    .add(
-                        egui::Button::new("◎")
-                            .selected(l.onion)
-                            .min_size(Vec2::new(30.0, 28.0)),
-                    )
+                    .add(icon_toggle("◎", l.onion))
                     .on_hover_text("Onion skin for this layer")
                     .clicked()
                 {
@@ -2623,14 +2624,14 @@ impl Studio {
         if x >= cells.min.x && x <= cells.max.x {
             painter.line_segment(
                 [Pos2::new(x, rect.min.y), Pos2::new(x, rect.max.y)],
-                EStroke::new(1.5, Color32::from_rgb(80, 150, 255)),
+                EStroke::new(1.5, glass::ACCENT),
             );
             let label = self.d.frame.to_string();
             let tag = Rect::from_center_size(
                 Pos2::new(x, rect.min.y + ruler_h * 0.5),
                 Vec2::new(10.0 + 7.0 * label.len() as f32, ruler_h - 3.0),
             );
-            painter.rect_filled(tag, 4.0, Color32::from_rgb(60, 120, 230));
+            painter.rect_filled(tag, 4.0, glass::ACCENT);
             painter.text(
                 tag.center(),
                 Align2::CENTER_CENTER,
@@ -2832,6 +2833,18 @@ fn add_stroke_mesh(
             disc(mesh, pts[i].0, pts[i].1);
         }
     }
+}
+
+/// A small frameless toggle: bright when on, dim when off.
+fn icon_toggle(text: &str, on: bool) -> egui::Button<'static> {
+    let color = if on {
+        Color32::from_gray(230)
+    } else {
+        Color32::from_gray(95)
+    };
+    egui::Button::new(egui::RichText::new(text.to_owned()).color(color))
+        .frame(false)
+        .min_size(Vec2::new(28.0, 28.0))
 }
 
 fn diamond(painter: &egui::Painter, c: Pos2, r: f32, col: Color32, hollow: bool) {
