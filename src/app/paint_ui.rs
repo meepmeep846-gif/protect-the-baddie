@@ -19,6 +19,10 @@ pub struct PaintState {
     pub hardness: f32,
     /// The active object's evaluated mesh prepared for painting: (object, cache key, mesh).
     mesh: Option<(u64, u64, Arc<PaintMesh>)>,
+    /// Texels painted since the last frame was drawn: (texture, its revision before the first
+    /// of these dabs, its revision after the last, changed rectangle). Lets the GPU copy be
+    /// updated in place instead of uploading the whole image every frame.
+    dirty: Option<(u64, u64, u64, [u32; 4])>,
 }
 
 impl Default for PaintState {
@@ -30,7 +34,23 @@ impl Default for PaintState {
             strength: 0.8,
             hardness: 0.5,
             mesh: None,
+            dirty: None,
         }
+    }
+}
+
+impl PaintState {
+    /// The part of texture `t` painted since the last frame, if that is all that changed.
+    pub(super) fn dirty_for(&self, t: &texture::Texture) -> Option<(u64, [u32; 4])> {
+        match self.dirty {
+            Some((id, since, upto, r)) if id == t.id && upto == t.rev => Some((since, r)),
+            _ => None,
+        }
+    }
+
+    /// Called once the frame has been handed to the renderer.
+    pub(super) fn frame_drawn(&mut self) {
+        self.dirty = None;
     }
 }
 
@@ -185,7 +205,27 @@ impl PolyforgeApp {
             return;
         };
         if let Some(t) = self.scene.texture_mut(tid) {
-            pm.dab(t.image_mut(), &dab);
+            let before = t.rev;
+            match pm.dab(t.image_mut(), &dab) {
+                Some(r) => {
+                    self.paint.dirty = Some(match self.paint.dirty {
+                        Some((id, since, upto, d)) if id == tid && upto == before => (
+                            id,
+                            since,
+                            t.rev,
+                            [
+                                d[0].min(r[0]),
+                                d[1].min(r[1]),
+                                d[2].max(r[2]),
+                                d[3].max(r[3]),
+                            ],
+                        ),
+                        _ => (tid, before, t.rev, r),
+                    });
+                }
+                // Nothing was painted: the pixels are as they were.
+                None => t.rev = before,
+            }
         }
     }
 
