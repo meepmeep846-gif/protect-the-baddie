@@ -240,9 +240,9 @@ impl Object {
         }
         if self.modifiers.mirror_x {
             let merge = self.modifiers.mirror_merge;
-            let before = m.positions.clone();
+            let before = (rig && skin.is_some()).then(|| m.positions.clone());
             m = m.mirrored_x(merge);
-            if let (true, Some(mats)) = (rig, skin) {
+            if let (Some(before), Some(mats)) = (before, skin) {
                 let groups = crate::rig::mirror_groups(&self.rig.groups, &before, merge);
                 crate::rig::deform(&mut m.positions, &groups, mats);
             }

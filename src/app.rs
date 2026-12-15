@@ -3032,10 +3032,18 @@ impl PolyforgeApp {
 
     fn cached(&mut self, id: u64) -> Option<&CachedMesh> {
         let o = self.scene.get(id)?;
-        let key = hash_object(o);
+        // Bones and shape keys bend what is shown, except on the mesh being edited, whose
+        // vertices must sit where they are drawn and tapped.
+        let editing = self.mode == Mode::Edit && self.scene.active == Some(id);
+        let rig = if editing { 0 } else { self.scene.rig_key(o) };
+        let key = hash_object(o) ^ rig.rotate_left(17);
         let stale = self.cache.get(&id).is_none_or(|c| c.key != key);
         if stale {
-            let evaluated = o.evaluated_mesh();
+            let evaluated = if editing || o.rig.is_empty() {
+                o.evaluated_mesh()
+            } else {
+                self.scene.final_mesh(o)
+            };
             let gpu = MeshGpuData::build(&evaluated, o.smooth);
             self.cache.insert(
                 id,

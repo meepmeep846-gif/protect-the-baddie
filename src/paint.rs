@@ -73,12 +73,13 @@ pub struct PaintMesh {
 impl PaintMesh {
     pub fn new(mesh: &Mesh) -> PaintMesh {
         let mut tris = Vec::new();
+        let corner_uv = mesh.corner_uvs();
         for t in mesh.triangles() {
             let f = t.face as usize;
             let p = t.v.map(|i| mesh.positions[i as usize]);
             let uv = t.v.map(|i| {
                 let c = mesh.faces[f].iter().position(|&x| x == i).unwrap_or(0);
-                mesh.corner_uv(f, c)
+                corner_uv(f, c)
             });
             let n = (p[1] - p[0]).cross(p[2] - p[0]);
             if n.length_squared() < 1e-20 {

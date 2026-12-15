@@ -336,6 +336,7 @@ impl RenderJob {
                     });
                     let textured = mats.last().is_some_and(|m| m.tex.is_some());
                     let mi = mats.len() as u32 - 1;
+                    let corner_uv = mesh.corner_uvs();
                     for t in mesh.triangles() {
                         let mut idx = t.v;
                         if flip {
@@ -356,7 +357,7 @@ impl RenderJob {
                         let uv = if textured {
                             idx.map(|i| {
                                 let c = mesh.faces[f].iter().position(|&x| x == i).unwrap_or(0);
-                                mesh.corner_uv(f, c)
+                                corner_uv(f, c)
                             })
                         } else {
                             [Vec2::ZERO; 3]

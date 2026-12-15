@@ -53,6 +53,20 @@ impl Mesh {
             .collect()
     }
 
+    /// [`Mesh::corner_uv`] for many corners: checks once whether the mesh has UVs, instead of
+    /// on every call (which walks all faces).
+    pub fn corner_uvs(&self) -> impl Fn(usize, usize) -> Vec2 + '_ {
+        let has = self.has_uvs();
+        move |face, corner| {
+            if has {
+                self.uvs[face][corner]
+            } else {
+                let n = self.face_normal(face);
+                box_uv(self.positions[self.faces[face][corner] as usize], n, 1.0)
+            }
+        }
+    }
+
     /// The texture coordinate of a face corner (generated when the mesh has none).
     pub fn corner_uv(&self, face: usize, corner: usize) -> Vec2 {
         if self.has_uvs() {
@@ -761,7 +775,7 @@ impl Mesh {
 }
 
 /// Box projection along the dominant axis of `n`, `size` meters per repeat.
-fn box_uv(p: Vec3, n: Vec3, size: f32) -> Vec2 {
+pub(crate) fn box_uv(p: Vec3, n: Vec3, size: f32) -> Vec2 {
     let a = n.abs();
     let uv = if a.z >= a.x && a.z >= a.y {
         Vec2::new(p.x * n.z.signum(), p.y)
