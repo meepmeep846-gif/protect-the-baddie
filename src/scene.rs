@@ -70,6 +70,8 @@ pub struct Modifiers {
     pub mirror_x: bool,
     pub mirror_merge: f32,
     pub subdivision: u32,
+    /// Further modifiers, run in order between Mirror and Subdivision.
+    pub stack: Vec<crate::modifiers::Slot>,
 }
 
 impl Default for Modifiers {
@@ -78,13 +80,14 @@ impl Default for Modifiers {
             mirror_x: false,
             mirror_merge: 0.001,
             subdivision: 0,
+            stack: Vec::new(),
         }
     }
 }
 
 impl Modifiers {
     pub fn any(&self) -> bool {
-        self.mirror_x || self.subdivision > 0
+        self.mirror_x || self.subdivision > 0 || self.stack.iter().any(|s| s.on)
     }
 }
 
@@ -116,6 +119,9 @@ impl Object {
         } else {
             self.mesh.clone()
         };
+        for slot in self.modifiers.stack.iter().filter(|s| s.on) {
+            m = slot.m.apply(m);
+        }
         for _ in 0..self.modifiers.subdivision.min(4) {
             m = m.catmull_clark();
         }

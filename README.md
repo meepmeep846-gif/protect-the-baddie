@@ -26,7 +26,9 @@ It runs in **Safari on iPad** (no App Store, no Mac, no fees) and also as a desk
 - **Sculpt mode** built for the Apple Pencil: Draw, Clay, Inflate, Smooth, Flatten, Pinch, Crease,
   Grab, Snake Hook and Mask brushes, pencil pressure, X/Y/Z mirror, stroke stabilizer, auto-smooth, palm rejection,
   a "Sculpt Ball" primitive with up to ~100k faces, and subdivide while sculpting
-- **Modifiers**: Mirror (X) and Catmull–Clark subdivision surface (0–3 levels), non-destructive
+- **Modifiers**, non-destructive and in a stack you can reorder, switch off and apply: Mirror (X, Y, Z),
+  Array, Bevel, Solidify, Smooth, Displace (noise), Screw, Simple Deform (twist, bend, taper,
+  stretch), Cast, Decimate, Weld, Triangulate, Wireframe, plus Catmull–Clark subdivision (0–3 levels)
 - **"Adjust last operation" panel**: tweak extrude distance, primitive size/segments, array count… after the fact
 - **Materials**: base color, roughness, metallic; flat or smooth shading
 - **Viewport**: orbit / pan / zoom, axis navigation ball, perspective / orthographic, floor grid,
@@ -172,6 +174,7 @@ cargo test
 | `src/mesh.rs` | Polygon mesh, primitives and all modeling operations (extrude, inset, Catmull–Clark, OBJ…) |
 | `src/meshops.rs` | Bevel, loop cut, edge loops / rings, bridge, bisect and knife |
 | `src/csg.rs` | Boolean operations (BSP tree) |
+| `src/modifiers.rs` | The modifier stack (Array, Bevel, Displace, Screw, Simple Deform, …) |
 | `src/formats.rs` | STL and glTF / GLB import and export |
 | `src/scene.rs` | Objects, transforms, materials, modifiers |
 | `src/camera.rs` | Orbit camera, projection and picking rays |

@@ -321,9 +321,11 @@ impl Doc {
                     let data = uri.split_once(',').map(|x| x.1).unwrap_or("");
                     buffers.push(base64_decode(data).ok_or("Bad embedded buffer")?);
                 }
-                Some(uri) => return Err(format!(
+                Some(uri) => {
+                    return Err(format!(
                     "This .gltf needs the separate file “{uri}”. Export as .glb (binary) instead."
-                )),
+                ))
+                }
                 None if i == 0 => buffers.push(glb_bin.clone().unwrap_or_default()),
                 None => buffers.push(Vec::new()),
             }

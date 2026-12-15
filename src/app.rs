@@ -634,6 +634,9 @@ fn hash_object(o: &Object) -> u64 {
     h = mix(h, o.modifiers.mirror_x as u64);
     h = mix(h, o.modifiers.mirror_merge.to_bits() as u64);
     h = mix(h, o.modifiers.subdivision as u64);
+    for b in format!("{:?}", o.modifiers.stack).bytes() {
+        h = mix(h, b as u64);
+    }
     // Final avalanche.
     h ^= h >> 33;
     h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
@@ -4026,6 +4029,218 @@ impl PolyforgeApp {
         }
     }
 
+    /// The list of stack modifiers with their settings, order buttons, Apply and Remove.
+    fn modifier_stack_ui(&mut self, ui: &mut egui::Ui, id: u64) {
+        use crate::modifiers::{DeformMode, Modifier, Slot};
+        let Some(o) = self.scene.get(id) else { return };
+        let mut stack = o.modifiers.stack.clone();
+        let mut begin = false; // a change that should get its own undo step
+        let mut changed = false;
+        let mut action: Option<(usize, &str)> = None;
+        let n = stack.len();
+        for (i, slot) in stack.iter_mut().enumerate() {
+            ui.push_id(("modifier", i), |ui| {
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(36, 37, 42))
+                    .corner_radius(8)
+                    .inner_margin(egui::Margin::same(6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            begin |= ui.checkbox(&mut slot.on, "").changed();
+                            ui.strong(slot.m.name());
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("✕").on_hover_text("Remove").clicked() {
+                                        action = Some((i, "remove"));
+                                    }
+                                    if ui
+                                        .add_enabled(i + 1 < n, egui::Button::new("⬇").small())
+                                        .clicked()
+                                    {
+                                        action = Some((i, "down"));
+                                    }
+                                    if ui
+                                        .add_enabled(i > 0, egui::Button::new("⬆").small())
+                                        .clicked()
+                                    {
+                                        action = Some((i, "up"));
+                                    }
+                                    if ui
+                                        .small_button("Apply")
+                                        .on_hover_text("Make the result the real mesh")
+                                        .clicked()
+                                    {
+                                        action = Some((i, "apply"));
+                                    }
+                                },
+                            );
+                        });
+                        let mut track = |r: egui::Response| {
+                            if r.drag_started() || (r.changed() && !r.dragged()) {
+                                begin = true;
+                            }
+                            changed |= r.changed();
+                        };
+                        let num = |ui: &mut egui::Ui,
+                                   v: &mut f32,
+                                   range: std::ops::RangeInclusive<f32>,
+                                   name: &str| {
+                            ui.add(egui::Slider::new(v, range).text(name))
+                        };
+                        match &mut slot.m {
+                            Modifier::Mirror { axes, merge } => {
+                                ui.horizontal(|ui| {
+                                    for (k, name) in AXIS_NAMES.iter().enumerate() {
+                                        track(ui.toggle_value(&mut axes[k], *name));
+                                    }
+                                });
+                                track(num(ui, merge, 0.0..=0.1, "Merge"));
+                            }
+                            Modifier::Array {
+                                count,
+                                offset,
+                                relative,
+                                merge,
+                            } => {
+                                track(ui.add(egui::Slider::new(count, 1..=50).text("Count")));
+                                ui.horizontal(|ui| {
+                                    for (k, axis) in AXIS_NAMES.iter().enumerate() {
+                                        track(
+                                            ui.add(
+                                                egui::DragValue::new(&mut offset[k])
+                                                    .speed(0.02)
+                                                    .prefix(format!("{axis} ")),
+                                            ),
+                                        );
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    track(ui.checkbox(relative, "In object sizes"));
+                                    track(ui.checkbox(merge, "Merge"));
+                                });
+                            }
+                            Modifier::Bevel { width, angle } => {
+                                track(num(ui, width, 0.001..=1.0, "Width"));
+                                track(num(ui, angle, 1.0..=180.0, "Angle°"));
+                            }
+                            Modifier::Solidify { thickness } => {
+                                track(num(ui, thickness, -1.0..=1.0, "Thickness"));
+                            }
+                            Modifier::Smooth { factor, repeat } => {
+                                track(num(ui, factor, 0.0..=1.0, "Factor"));
+                                track(ui.add(egui::Slider::new(repeat, 1..=30).text("Repeat")));
+                            }
+                            Modifier::Displace {
+                                strength,
+                                size,
+                                seed,
+                            } => {
+                                track(num(ui, strength, -2.0..=2.0, "Strength"));
+                                track(num(ui, size, 0.02..=5.0, "Size"));
+                                track(ui.add(egui::Slider::new(seed, 0..=100).text("Seed")));
+                            }
+                            Modifier::Screw {
+                                angle,
+                                steps,
+                                height,
+                            } => {
+                                track(num(ui, angle, -720.0..=720.0, "Angle°"));
+                                track(ui.add(egui::Slider::new(steps, 3..=128).text("Steps")));
+                                track(num(ui, height, -10.0..=10.0, "Rise"));
+                                ui.weak("Turns the open edges around Z.");
+                            }
+                            Modifier::SimpleDeform { mode, amount, axis } => {
+                                ui.horizontal(|ui| {
+                                    for (md, name) in [
+                                        (DeformMode::Twist, "Twist"),
+                                        (DeformMode::Bend, "Bend"),
+                                        (DeformMode::Taper, "Taper"),
+                                        (DeformMode::Stretch, "Stretch"),
+                                    ] {
+                                        track(ui.selectable_value(mode, md, name));
+                                    }
+                                });
+                                let range = match mode {
+                                    DeformMode::Twist | DeformMode::Bend => -720.0..=720.0,
+                                    _ => -100.0..=300.0,
+                                };
+                                track(num(ui, amount, range, "Amount"));
+                                ui.horizontal(|ui| {
+                                    ui.label("Axis");
+                                    for (k, name) in AXIS_NAMES.iter().enumerate() {
+                                        track(ui.selectable_value(axis, k, *name));
+                                    }
+                                });
+                            }
+                            Modifier::Cast { factor } => {
+                                track(num(ui, factor, -1.0..=1.0, "Factor"));
+                            }
+                            Modifier::Decimate { ratio } => {
+                                track(num(ui, ratio, 0.01..=1.0, "Keep"));
+                            }
+                            Modifier::Weld { distance } => {
+                                track(num(ui, distance, 0.0..=1.0, "Distance"));
+                            }
+                            Modifier::Triangulate => {}
+                            Modifier::Wireframe { thickness } => {
+                                track(num(ui, thickness, 0.001..=0.5, "Thickness"));
+                            }
+                        }
+                    });
+            });
+            ui.add_space(4.0);
+        }
+        let mut add = None;
+        ui.menu_button("＋ Add modifier", |ui| {
+            for name in Modifier::MENU {
+                if ui.button(name).clicked() {
+                    add = Modifier::new(name);
+                    ui.close();
+                }
+            }
+        });
+        if let Some(m) = add {
+            stack.push(Slot { on: true, m });
+            begin = true;
+            changed = true;
+        }
+        if let Some((i, what)) = action {
+            self.push_undo();
+            let Some(o) = self.scene.get_mut(id) else {
+                return;
+            };
+            match what {
+                "remove" => {
+                    stack.remove(i);
+                }
+                "up" => stack.swap(i, i - 1),
+                "down" => stack.swap(i, i + 1),
+                _ => {
+                    // Apply: everything before it in the stack (and Mirror) goes into the mesh too,
+                    // so the result looks exactly as before.
+                    let mut base = o.clone();
+                    base.modifiers.subdivision = 0;
+                    base.modifiers.stack = stack[..=i].to_vec();
+                    o.mesh = base.evaluated_mesh();
+                    o.modifiers.mirror_x = false;
+                    stack.drain(..=i);
+                    self.status = "Applied".into();
+                }
+            }
+            o.modifiers.stack = stack;
+            return;
+        }
+        if changed || begin {
+            if begin {
+                self.push_undo();
+            }
+            if let Some(o) = self.scene.get_mut(id) {
+                o.modifiers.stack = stack;
+            }
+        }
+    }
+
     fn modifier_panel(&mut self, ui: &mut egui::Ui, id: u64) {
         let Some(o) = self.scene.get(id) else { return };
         let mut m = o.modifiers.clone();
@@ -4046,10 +4261,12 @@ impl PolyforgeApp {
         if (m.mirror_x, m.subdivision, smooth) != before {
             self.push_undo();
             if let Some(o) = self.scene.get_mut(id) {
-                o.modifiers = m;
+                o.modifiers.mirror_x = m.mirror_x;
+                o.modifiers.subdivision = m.subdivision;
                 o.smooth = smooth;
             }
         }
+        self.modifier_stack_ui(ui, id);
         if let Some(c) = self.cache.get(&id) {
             ui.weak(format!(
                 "Result: {} verts, {} faces",

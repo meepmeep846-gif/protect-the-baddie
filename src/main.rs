@@ -9,6 +9,7 @@ mod formats;
 mod io;
 mod mesh;
 mod meshops;
+mod modifiers;
 mod net;
 mod pen;
 mod render;

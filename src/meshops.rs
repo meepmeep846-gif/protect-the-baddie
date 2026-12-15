@@ -52,6 +52,22 @@ impl Mesh {
         out
     }
 
+    /// Edges where the surface bends by more than `angle_deg` (used by the Bevel modifier).
+    pub fn sharp_edges(&self, angle_deg: f32) -> HashSet<(u32, u32)> {
+        let limit = angle_deg.to_radians().cos();
+        self.edge_faces()
+            .into_iter()
+            .filter(|(_, fs)| {
+                fs.len() == 2 && {
+                    let a = self.face_normal(fs[0]).normalize_or_zero();
+                    let b = self.face_normal(fs[1]).normalize_or_zero();
+                    a.dot(b) < limit
+                }
+            })
+            .map(|(e, _)| e)
+            .collect()
+    }
+
     // ------------------------------------------------------------------
     // Bevel
 
