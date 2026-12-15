@@ -17,8 +17,12 @@ It runs in **Safari on iPad** (no App Store, no Mac, no fees) and also as a desk
   gable roofs in real meters (all adjustable afterwards), a Measure tool that snaps to corners,
   editable dimensions, drop to floor, snap to grid, align, distribute, mirror and Solidify
   (give a plane real thickness)
-- **Edit mode** with vertex / edge / face selection: extrude, inset, subdivide, smooth, spin,
-  merge, fill, triangulate, flip / recalculate normals, delete, select linked, box select
+- **Edit mode** with vertex / edge / face selection: extrude, inset, **bevel**, **loop cut**,
+  **knife** (draw a line to cut), **bisect** (cut with a plane, optionally removing one half),
+  **bridge** two open borders, subdivide, smooth, spin, merge, fill, triangulate, flip / recalculate
+  normals, delete, select linked, **edge loop / ring select**, box select, and **soft
+  (proportional) editing** that pulls nearby vertices along
+- **Boolean**: difference, union and intersect between objects
 - **Sculpt mode** built for the Apple Pencil: Draw, Clay, Inflate, Smooth, Flatten, Pinch, Crease,
   Grab, Snake Hook and Mask brushes, pencil pressure, X/Y/Z mirror, stroke stabilizer, auto-smooth, palm rejection,
   a "Sculpt Ball" primitive with up to ~100k faces, and subdivide while sculpting
@@ -32,8 +36,9 @@ It runs in **Safari on iPad** (no App Store, no Mac, no fees) and also as a desk
   orbit swipe lets the view glide on and come gently to rest
 - Hide objects, show only the selection, show all
 - Save a picture of the 3D view as PNG
-- **Files**: autosave in the browser, save/open project files (`.polyforge.json`), import / export OBJ
-  (opens in most other 3D apps and 3D-printing slicers)
+- **Files**: autosave in the browser, save/open project files (`.polyforge.json`), import / export OBJ,
+  **STL** (for 3D printing) and **glTF / GLB** (with materials; opens in Blender, web viewers, game
+  engines)
 - **2D drawing and animation** (tap **2D** at the top left), in the spirit of Blender's Grease Pencil:
   pressure-sensitive lines with the Apple Pencil, eraser (points or whole strokes), fill bucket that
   closes small gaps, eyedropper, line / polyline / arc / box / circle (filled or not), select,
@@ -165,6 +170,9 @@ cargo test
 | File | What it does |
 | --- | --- |
 | `src/mesh.rs` | Polygon mesh, primitives and all modeling operations (extrude, inset, Catmull–Clark, OBJ…) |
+| `src/meshops.rs` | Bevel, loop cut, edge loops / rings, bridge, bisect and knife |
+| `src/csg.rs` | Boolean operations (BSP tree) |
+| `src/formats.rs` | STL and glTF / GLB import and export |
 | `src/scene.rs` | Objects, transforms, materials, modifiers |
 | `src/camera.rs` | Orbit camera, projection and picking rays |
 | `src/sculpt.rs` | Sculpt engine: BVH raycasts, brushes, mirror, incremental normals |

@@ -8,6 +8,7 @@ use glam::{Mat4, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::camera::{Camera, ViewInfo};
+use crate::csg::BoolOp;
 use crate::io::{self, Inbox};
 use crate::mesh::Mesh;
 use crate::render::{FrameDesc, MeshGpuData, ObjectDraw, Overlay, Renderer};
@@ -59,6 +60,8 @@ pub enum Tool {
     Scale,
     /// Tap two points to see the distance between them.
     Measure,
+    /// Draw a line across the model to cut it (Edit Mode).
+    Knife,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -238,14 +241,51 @@ impl PrimitiveParams {
 #[derive(Clone, Debug)]
 enum OpKind {
     Add(PrimitiveParams),
-    Extrude { distance: f32 },
-    Inset { thickness: f32, depth: f32 },
-    Subdivide { cuts: u32 },
-    Smooth { factor: f32, iterations: u32 },
-    MergeByDistance { distance: f32 },
-    Solidify { thickness: f32 },
-    Array { count: u32, offset: Vec3 },
-    Spin { steps: u32, angle: f32 },
+    Extrude {
+        distance: f32,
+    },
+    Inset {
+        thickness: f32,
+        depth: f32,
+    },
+    Subdivide {
+        cuts: u32,
+    },
+    Smooth {
+        factor: f32,
+        iterations: u32,
+    },
+    MergeByDistance {
+        distance: f32,
+    },
+    Solidify {
+        thickness: f32,
+    },
+    Array {
+        count: u32,
+        offset: Vec3,
+    },
+    Spin {
+        steps: u32,
+        angle: f32,
+    },
+    Bevel {
+        width: f32,
+    },
+    LoopCut {
+        edge: (u32, u32),
+        cuts: u32,
+        factor: f32,
+    },
+    Bisect {
+        origin: Vec3,
+        axis: usize,
+        offset: f32,
+        clear: i32,
+    },
+    Boolean {
+        op: BoolOp,
+    },
 }
 
 impl OpKind {
@@ -260,6 +300,10 @@ impl OpKind {
             OpKind::Solidify { .. } => "Solidify",
             OpKind::Array { .. } => "Array Duplicate",
             OpKind::Spin { .. } => "Spin",
+            OpKind::Bevel { .. } => "Bevel",
+            OpKind::LoopCut { .. } => "Loop Cut",
+            OpKind::Bisect { .. } => "Bisect",
+            OpKind::Boolean { .. } => "Boolean",
         }
     }
 }
@@ -291,6 +335,9 @@ pub struct ViewSettings {
     pub rotate_step: f32,
     /// Smoothly turn the camera toward an object when it is selected.
     pub focus_selected: bool,
+    /// Edit Mode: moving vertices also pulls their neighbours within `prop_radius`.
+    pub proportional: bool,
+    pub prop_radius: f32,
 }
 
 impl Default for ViewSettings {
@@ -307,6 +354,8 @@ impl Default for ViewSettings {
             move_step: 0.25,
             rotate_step: 15.0,
             focus_selected: true,
+            proportional: false,
+            prop_radius: 1.0,
         }
     }
 }
@@ -355,7 +404,11 @@ enum Handle {
 #[derive(Clone)]
 enum Targets {
     Objects(Vec<(u64, Transform)>),
-    Verts { inv: Mat4, start: Vec<(u32, Vec3)> },
+    /// Vertex, start position (world) and how strongly it follows (proportional editing).
+    Verts {
+        inv: Mat4,
+        start: Vec<(u32, Vec3, f32)>,
+    },
 }
 
 #[derive(Clone)]
@@ -373,6 +426,8 @@ enum Drag {
     Orbit,
     Pan,
     Box(Pos2),
+    /// A knife line being drawn from this point.
+    Knife(Pos2),
     Transform(TransformDrag),
     /// Started inside a multi-touch gesture; ignore until release.
     Gesture,
@@ -1011,6 +1066,212 @@ impl PolyforgeApp {
                     self.edit_sel.clear();
                 }
             }
+            OpKind::Bevel { width } => {
+                let sel = self.edit_sel.clone();
+                if let Some(o) = self.scene.active_object_mut() {
+                    let edges = o.mesh.selected_edges(&sel);
+                    let made = o.mesh.bevel_edges(&edges, *width);
+                    if made.is_empty() {
+                        self.status = "Select the edges to bevel first.".into();
+                    } else {
+                        self.edit_sel = made;
+                    }
+                }
+            }
+            OpKind::LoopCut { edge, cuts, factor } => {
+                if let Some(o) = self.scene.active_object_mut() {
+                    let made = o.mesh.loop_cut(*edge, *cuts, *factor);
+                    if !made.is_empty() {
+                        self.edit_sel = made;
+                    }
+                }
+            }
+            OpKind::Bisect {
+                origin,
+                axis,
+                offset,
+                clear,
+            } => {
+                let sel = self.edit_sel.clone();
+                if let Some(o) = self.scene.active_object_mut() {
+                    let n = Vec3::AXES[(*axis).min(2)];
+                    self.edit_sel =
+                        o.mesh
+                            .bisect(&sel, *origin + n * *offset, n, *clear, |_, _| true);
+                }
+            }
+            OpKind::Boolean { op } => self.boolean(*op),
+        }
+    }
+
+    /// Combines the active object with the other selected objects; those are hidden after.
+    fn boolean(&mut self, op: BoolOp) {
+        let Some(active) = self.scene.active else {
+            return;
+        };
+        let others: Vec<u64> = self
+            .scene
+            .selected
+            .iter()
+            .copied()
+            .filter(|&id| id != active)
+            .collect();
+        if others.is_empty() {
+            self.status = "Select two objects: the cutter first, then the main one.".into();
+            return;
+        }
+        let Some(a) = self.scene.get(active) else {
+            return;
+        };
+        let mut mesh = a.evaluated_mesh();
+        let ma = a.transform.matrix();
+        let mut faces = mesh.faces.len();
+        for &id in &others {
+            let Some(b) = self.scene.get(id) else {
+                continue;
+            };
+            let mb = b.evaluated_mesh();
+            faces += mb.faces.len();
+            if faces > 60_000 {
+                self.status = "Too many faces for Boolean (max. about 60 000).".into();
+                return;
+            }
+            mesh = crate::csg::boolean(&mesh, ma, &mb, b.transform.matrix(), op);
+        }
+        if let Some(o) = self.scene.get_mut(active) {
+            o.mesh = mesh;
+            o.modifiers = Default::default();
+        }
+        for id in others {
+            if let Some(o) = self.scene.get_mut(id) {
+                o.visible = false;
+            }
+        }
+        self.scene.selected = [active].into_iter().collect();
+        self.status = format!(
+            "Boolean {} done – the cutter is hidden (View ▸ Show all)",
+            op.label()
+        );
+    }
+
+    /// The edge to start a loop cut or loop selection from: the first selected edge.
+    fn picked_edge(&self) -> Option<(u32, u32)> {
+        let o = self.scene.active_object()?;
+        let mut edges: Vec<(u32, u32)> =
+            o.mesh.selected_edges(&self.edit_sel).into_iter().collect();
+        edges.sort_unstable();
+        edges.first().copied()
+    }
+
+    fn loop_cut(&mut self) {
+        match self.picked_edge() {
+            Some(edge) => self.run_op(OpKind::LoopCut {
+                edge,
+                cuts: 1,
+                factor: 0.5,
+            }),
+            None => {
+                self.status =
+                    "Select an edge (two vertices next to each other) to cut across.".into()
+            }
+        }
+    }
+
+    fn bisect(&mut self) {
+        let Some(o) = self.scene.active_object() else {
+            return;
+        };
+        let pts: Vec<Vec3> = if self.edit_sel.is_empty() {
+            o.mesh.positions.clone()
+        } else {
+            self.edit_sel
+                .iter()
+                .filter_map(|&i| o.mesh.positions.get(i as usize).copied())
+                .collect()
+        };
+        let origin = pts.iter().copied().sum::<Vec3>() / pts.len().max(1) as f32;
+        self.run_op(OpKind::Bisect {
+            origin,
+            axis: 0,
+            offset: 0.0,
+            clear: 0,
+        });
+    }
+
+    fn select_loop(&mut self, ring: bool) {
+        let Some(edge) = self.picked_edge() else {
+            self.status = "Select an edge (two vertices next to each other) first.".into();
+            return;
+        };
+        let Some(o) = self.scene.active_object() else {
+            return;
+        };
+        let verts = if ring {
+            o.mesh.ring_vertices(edge)
+        } else {
+            o.mesh.edge_loop(edge)
+        };
+        self.status = format!("Selected {} vertices", verts.len());
+        self.edit_sel = verts;
+    }
+
+    fn bridge(&mut self) {
+        let Some(o) = self.scene.active_object() else {
+            return;
+        };
+        if let Err(e) = o.mesh.clone().bridge_loops(&self.edit_sel) {
+            self.status = e;
+            return;
+        }
+        self.mesh_edit("Bridged", |m, sel, _| {
+            if let Ok(s) = m.bridge_loops(sel) {
+                *sel = s;
+            }
+        });
+    }
+
+    /// Cuts the active mesh along the plane through the eye and a line drawn on screen.
+    fn knife_cut(&mut self, view: &ViewInfo, a: Vec2, b: Vec2) {
+        if a.distance(b) < 6.0 {
+            return;
+        }
+        let Some(o) = self.scene.active_object() else {
+            return;
+        };
+        let model = o.transform.matrix();
+        let inv = model.inverse();
+        let (o0, d0) = view.ray(a);
+        let (o1, d1) = view.ray(b);
+        let n_world = (d0).cross(o1 + d1 - o0);
+        if n_world.length_squared() < 1e-12 {
+            return;
+        }
+        let origin = inv.transform_point3(o0);
+        let normal = (model.transpose() * n_world.extend(0.0)).truncate();
+        let seg = b - a;
+        let len2 = seg.length_squared();
+        let view = *view;
+        let keep = move |p: Vec3, q: Vec3| {
+            let t = |x: Vec3| {
+                view.project(model.transform_point3(x))
+                    .map(|s| (s - a).dot(seg) / len2)
+            };
+            match (t(p), t(q)) {
+                (Some(tp), Some(tq)) => tp.max(tq) >= 0.0 && tp.min(tq) <= 1.0,
+                _ => false,
+            }
+        };
+        self.push_undo();
+        self.last_op = None;
+        let sel = self.edit_sel.clone();
+        if let Some(o) = self.scene.active_object_mut() {
+            let cut = o.mesh.bisect(&sel, origin, normal, 0, keep);
+            if cut.is_empty() {
+                self.status = "The line did not cross the model.".into();
+            } else {
+                self.status = format!("Knife: cut through {} points", cut.len());
+                self.edit_sel = cut;
+            }
         }
     }
 
@@ -1444,6 +1705,36 @@ impl PolyforgeApp {
         }
     }
 
+    fn export_file(&mut self, name: &str, only_selected: bool) {
+        let bytes = if name.ends_with(".stl") {
+            crate::formats::write_stl(&self.scene, only_selected)
+        } else {
+            crate::formats::write_glb(&self.scene, only_selected)
+        };
+        self.status = io::save_file(name, &bytes).unwrap_or_else(|e| e);
+    }
+
+    /// Adds imported objects to the scene and selects them.
+    fn add_imported(&mut self, name: &str, objs: Vec<crate::formats::Imported>) {
+        self.push_undo();
+        if self.mode != Mode::Object {
+            self.set_mode(Mode::Object);
+        }
+        self.scene.deselect_all();
+        for (oname, mesh, t, mat) in objs {
+            let id = self.scene.add(&oname, mesh, t);
+            if let Some(m) = mat {
+                if let Some(o) = self.scene.get_mut(id) {
+                    o.material = m;
+                }
+            }
+            self.scene.selected.insert(id);
+            self.scene.active = Some(id);
+        }
+        self.status = format!("Imported {name}");
+        self.frame_selected();
+    }
+
     fn export_obj(&mut self, only_selected: bool) {
         let text = self.scene.to_obj(only_selected);
         self.status = io::save_file("model.obj", text.as_bytes()).unwrap_or_else(|e| e);
@@ -1478,7 +1769,23 @@ impl PolyforgeApp {
         }
         for (name, bytes) in files {
             let lower = name.to_lowercase();
-            if lower.ends_with(".obj") {
+            if lower.ends_with(".stl") {
+                match crate::formats::read_stl(&bytes) {
+                    Ok(mesh) => {
+                        let stem = name
+                            .rsplit_once('.')
+                            .map_or(name.as_str(), |x| x.0)
+                            .to_string();
+                        self.add_imported(&name, vec![(stem, mesh, Transform::default(), None)]);
+                    }
+                    Err(e) => self.status = format!("Could not read {name}: {e}"),
+                }
+            } else if lower.ends_with(".glb") || lower.ends_with(".gltf") {
+                match crate::formats::read_gltf(&bytes) {
+                    Ok(objs) => self.add_imported(&name, objs),
+                    Err(e) => self.status = format!("Could not read {name}: {e}"),
+                }
+            } else if lower.ends_with(".obj") {
                 let text = String::from_utf8_lossy(&bytes);
                 let parts = Mesh::parse_obj(&text);
                 if parts.is_empty() {
@@ -1965,12 +2272,23 @@ impl PolyforgeApp {
                 let model = o.transform.matrix();
                 let mut verts: Vec<u32> = self.edit_sel.iter().copied().collect();
                 verts.sort();
+                let world = |i: u32| model.transform_point3(o.mesh.positions[i as usize]);
+                let mut start: Vec<(u32, Vec3, f32)> =
+                    verts.iter().map(|&i| (i, world(i), 1.0)).collect();
+                if self.settings.proportional && !verts.is_empty() {
+                    let r = self.settings.prop_radius.max(1e-3);
+                    let picked: Vec<Vec3> = verts.iter().map(|&i| world(i)).collect();
+                    start.extend(proportional_weights(
+                        &o.mesh,
+                        model,
+                        &self.edit_sel,
+                        &picked,
+                        r,
+                    ));
+                }
                 Targets::Verts {
                     inv: model.inverse(),
-                    start: verts
-                        .into_iter()
-                        .map(|i| (i, model.transform_point3(o.mesh.positions[i as usize])))
-                        .collect(),
+                    start,
                 }
             }
         };
@@ -2131,9 +2449,9 @@ impl PolyforgeApp {
             }
             Targets::Verts { inv, start, .. } => {
                 if let Some(o) = self.scene.active_object_mut() {
-                    for (i, w) in start {
+                    for (i, w, k) in start {
                         if let Some(p) = o.mesh.positions.get_mut(i as usize) {
-                            *p = inv.transform_point3(map_point(w));
+                            *p = inv.transform_point3(w.lerp(map_point(w), k));
                         }
                     }
                 }
@@ -2187,6 +2505,14 @@ impl PolyforgeApp {
                 Key::S if mods.command => self.save_project(),
                 Key::Tab => self.toggle_edit_mode(),
                 Key::W => self.tool = Tool::Select,
+                Key::B if mods.command && self.mode == Mode::Edit => {
+                    self.run_op(OpKind::Bevel { width: 0.1 })
+                }
+                Key::R if mods.command && self.mode == Mode::Edit => self.loop_cut(),
+                Key::K if self.mode == Mode::Edit => self.tool = Tool::Knife,
+                Key::O if self.mode == Mode::Edit => {
+                    self.settings.proportional = !self.settings.proportional
+                }
                 Key::B => self.tool = Tool::Box,
                 Key::G => self.tool = Tool::Move,
                 Key::R => self.tool = Tool::Rotate,
@@ -2260,8 +2586,8 @@ impl PolyforgeApp {
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Import OBJ…").clicked() {
-                    io::open_file(&self.inbox, &["obj"], ui.ctx());
+                if ui.button("Import (OBJ, STL, glTF)…").clicked() {
+                    io::open_file(&self.inbox, &["obj", "stl", "glb", "gltf"], ui.ctx());
                     ui.close();
                 }
                 if ui.button("Export OBJ (all)").clicked() {
@@ -2270,6 +2596,22 @@ impl PolyforgeApp {
                 }
                 if ui.button("Export OBJ (selected)").clicked() {
                     self.export_obj(true);
+                    ui.close();
+                }
+                if ui.button("Export STL for 3D printing (all)").clicked() {
+                    self.export_file("model.stl", false);
+                    ui.close();
+                }
+                if ui.button("Export STL (selected)").clicked() {
+                    self.export_file("model.stl", true);
+                    ui.close();
+                }
+                if ui.button("Export glTF .glb (all)").clicked() {
+                    self.export_file("model.glb", false);
+                    ui.close();
+                }
+                if ui.button("Export glTF .glb (selected)").clicked() {
+                    self.export_file("model.glb", true);
                     ui.close();
                 }
                 ui.separator();
@@ -2342,6 +2684,14 @@ impl PolyforgeApp {
                 ui.menu_button("Select", |ui| {
                     if ui.button("Select linked").clicked() {
                         self.select_linked();
+                        ui.close();
+                    }
+                    if ui.button("Select edge loop").clicked() {
+                        self.select_loop(false);
+                        ui.close();
+                    }
+                    if ui.button("Select edge ring").clicked() {
+                        self.select_loop(true);
                         ui.close();
                     }
                     if ui.button("Select all").clicked() {
@@ -2453,6 +2803,30 @@ impl PolyforgeApp {
                 {
                     self.settings.snap = !self.settings.snap;
                 }
+                if self.mode == Mode::Edit {
+                    if glass::chip(
+                        ui,
+                        Some(Icon::Proportional),
+                        "Soft",
+                        self.settings.proportional,
+                    )
+                    .on_hover_text(
+                        "Proportional editing: moving vertices also pulls the ones nearby (O)",
+                    )
+                    .clicked()
+                    {
+                        self.settings.proportional = !self.settings.proportional;
+                    }
+                    if self.settings.proportional {
+                        ui.add(
+                            egui::DragValue::new(&mut self.settings.prop_radius)
+                                .range(0.01..=100.0)
+                                .speed(0.02)
+                                .prefix("r "),
+                        )
+                        .on_hover_text("Reach of proportional editing");
+                    }
+                }
             }
             if glass::chip(ui, Some(Icon::XRay), "X-ray", self.settings.xray)
                 .on_hover_text("See through objects (H)")
@@ -2476,8 +2850,26 @@ impl PolyforgeApp {
         ui.add_space(2.0);
     }
 
+    fn boolean_menu(&mut self, ui: &mut egui::Ui) {
+        let two = self.scene.selected.len() >= 2 && self.scene.active.is_some();
+        if !two {
+            ui.label("Select the cutter, then the main object (it becomes active).");
+        }
+        for (op, text) in [
+            (BoolOp::Difference, "Difference (cut away)"),
+            (BoolOp::Union, "Union (join into one)"),
+            (BoolOp::Intersect, "Intersect (keep the overlap)"),
+        ] {
+            if ui.add_enabled(two, egui::Button::new(text)).clicked() {
+                self.run_op(OpKind::Boolean { op });
+                ui.close();
+            }
+        }
+    }
+
     fn object_menu(&mut self, ui: &mut egui::Ui) {
         let has_sel = !self.scene.selected.is_empty();
+        ui.menu_button("Boolean", |ui| self.boolean_menu(ui));
         if ui
             .add_enabled(has_sel, egui::Button::new("Shade smooth"))
             .clicked()
@@ -2804,6 +3196,26 @@ impl PolyforgeApp {
             });
             close = true;
         }
+        if ui.button("Bevel edges  (Ctrl+B)").clicked() {
+            self.run_op(OpKind::Bevel { width: 0.1 });
+            close = true;
+        }
+        if ui.button("Loop cut  (Ctrl+R)").clicked() {
+            self.loop_cut();
+            close = true;
+        }
+        if ui.button("Knife: draw a cut line  (K)").clicked() {
+            self.tool = Tool::Knife;
+            close = true;
+        }
+        if ui.button("Bisect (cut with a plane)").clicked() {
+            self.bisect();
+            close = true;
+        }
+        if ui.button("Bridge two open borders").clicked() {
+            self.bridge();
+            close = true;
+        }
         if ui.button("Subdivide").clicked() {
             self.run_op(OpKind::Subdivide { cuts: 1 });
             close = true;
@@ -2915,7 +3327,10 @@ impl PolyforgeApp {
             AddMenu,
             BuildMenu,
             ArrangeMenu,
+            BoolMenu,
             Solidify,
+            Bevel,
+            LoopCut,
             Duplicate,
             Delete,
             Focus,
@@ -3017,15 +3432,25 @@ impl PolyforgeApp {
                     "Tap two points to measure the distance between them. Corners snap. (M)",
                 ),
             ];
-            sections.push(
-                tools
-                    .into_iter()
-                    .map(|(t, icon, caption, tip)| Item {
-                        selected: self.tool == t,
-                        ..item(icon, caption, tip, Act::Tool(t))
-                    })
-                    .collect(),
-            );
+            let mut tool_items: Vec<Item> = tools
+                .into_iter()
+                .map(|(t, icon, caption, tip)| Item {
+                    selected: self.tool == t,
+                    ..item(icon, caption, tip, Act::Tool(t))
+                })
+                .collect();
+            if self.mode == Mode::Edit {
+                tool_items.push(Item {
+                    selected: self.tool == Tool::Knife,
+                    ..item(
+                        Icon::Knife,
+                        "Knife",
+                        "Draw a line across the model to cut it (K). Cuts only the selected faces if some are selected.",
+                        Act::Tool(Tool::Knife),
+                    )
+                });
+            }
+            sections.push(tool_items);
             if self.mode == Mode::Object {
                 sections.push(vec![
                     item(Icon::Add, "Add", "Add a shape", Act::AddMenu),
@@ -3081,6 +3506,15 @@ impl PolyforgeApp {
                             Act::Solidify,
                         )
                     },
+                    Item {
+                        enabled: self.scene.selected.len() >= 2,
+                        ..item(
+                            Icon::Boolean,
+                            "Boolean",
+                            "Cut, join or intersect the active object with the other selected ones",
+                            Act::BoolMenu,
+                        )
+                    },
                 ]);
                 sections.push(vec![
                     Item {
@@ -3117,6 +3551,18 @@ impl PolyforgeApp {
                         "Inset",
                         "Inset the selected faces (I)",
                         Act::Inset,
+                    )),
+                    en(item(
+                        Icon::Bevel,
+                        "Bevel",
+                        "Round off the selected edges (Ctrl+B)",
+                        Act::Bevel,
+                    )),
+                    en(item(
+                        Icon::LoopCut,
+                        "Loop cut",
+                        "Cut a ring of new edges across the selected edge (Ctrl+R)",
+                        Act::LoopCut,
                     )),
                     en(item(
                         Icon::Subdivide,
@@ -3190,7 +3636,7 @@ impl PolyforgeApp {
                         )
                         .on_hover_text(it.tip);
                         match it.act {
-                            Act::AddMenu | Act::BuildMenu | Act::ArrangeMenu => {
+                            Act::AddMenu | Act::BuildMenu | Act::ArrangeMenu | Act::BoolMenu => {
                                 menus.push((it.act, r))
                             }
                             act if r.clicked() => acts.push(act),
@@ -3220,6 +3666,14 @@ impl PolyforgeApp {
                     .align(egui::RectAlign::RIGHT_START)
                     .gap(10.0)
                     .show(|ui| self.arrange_menu(ui));
+                continue;
+            }
+            if act == Act::BoolMenu {
+                egui::Popup::menu(&r)
+                    .anchor(anchor)
+                    .align(egui::RectAlign::RIGHT_START)
+                    .gap(10.0)
+                    .show(|ui| self.boolean_menu(ui));
                 continue;
             }
             let list: &[Primitive] = if act == Act::AddMenu {
@@ -3276,7 +3730,9 @@ impl PolyforgeApp {
                         self.measure.clear();
                     }
                 }
-                Act::AddMenu | Act::BuildMenu | Act::ArrangeMenu => {}
+                Act::AddMenu | Act::BuildMenu | Act::ArrangeMenu | Act::BoolMenu => {}
+                Act::Bevel => self.run_op(OpKind::Bevel { width: 0.1 }),
+                Act::LoopCut => self.loop_cut(),
                 Act::Solidify => self.run_op(OpKind::Solidify { thickness: 0.2 }),
                 Act::Duplicate => self.duplicate(),
                 Act::Delete => self.delete(),
@@ -3888,6 +4344,42 @@ impl PolyforgeApp {
                             .changed();
                         changed |= slider(ui, angle, -360.0..=360.0, "Angle°");
                     }
+                    OpKind::Bevel { width } => changed |= slider(ui, width, 0.001..=2.0, "Width"),
+                    OpKind::LoopCut { cuts, factor, .. } => {
+                        changed |= ui
+                            .add(egui::Slider::new(cuts, 1..=32).text("Cuts"))
+                            .changed();
+                        if *cuts == 1 {
+                            changed |= slider(ui, factor, 0.02..=0.98, "Slide");
+                        }
+                    }
+                    OpKind::Bisect {
+                        axis,
+                        offset,
+                        clear,
+                        ..
+                    } => {
+                        ui.horizontal(|ui| {
+                            ui.label("Plane");
+                            for (k, name) in ["X", "Y", "Z"].into_iter().enumerate() {
+                                changed |= ui.selectable_value(axis, k, name).changed();
+                            }
+                        });
+                        changed |= slider(ui, offset, -5.0..=5.0, "Offset");
+                        ui.horizontal(|ui| {
+                            ui.label("Remove");
+                            changed |= ui.selectable_value(clear, 0, "None").changed();
+                            changed |= ui.selectable_value(clear, -1, "Back").changed();
+                            changed |= ui.selectable_value(clear, 1, "Front").changed();
+                        });
+                    }
+                    OpKind::Boolean { op } => {
+                        ui.horizontal(|ui| {
+                            for o in [BoolOp::Union, BoolOp::Difference, BoolOp::Intersect] {
+                                changed |= ui.selectable_value(op, o, o.label()).changed();
+                            }
+                        });
+                    }
                 }
                 if ui.small_button("Done").clicked() {
                     close = true;
@@ -3914,6 +4406,15 @@ impl PolyforgeApp {
             ui.label("• Navigation buttons (top-right): drag ✋ to pan, 🔍 to zoom; tap axis balls to look along an axis");
             ui.label("• After Extrude, Inset, Add etc. tweak values in the “Adjust” panel (bottom-left)");
             ui.separator();
+            ui.heading("Modeling tools (Edit Mode)");
+            ui.label("• Bevel: select edges (or a face) and tap Bevel; set the width in “Adjust”");
+            ui.label("• Loop cut: select two neighbouring vertices; the cut runs across that edge all the way round");
+            ui.label("• Knife: pick Knife and draw a line over the model; it cuts everything under the line");
+            ui.label("• Soft: with “Soft” on, moving vertices also pulls the ones within the radius r");
+            ui.label("• Mesh → Bisect cuts with a flat plane (X/Y/Z, can remove one half) · Bridge joins two holes");
+            ui.label("• Select → Edge loop / Edge ring selects a whole loop from one selected edge");
+            ui.label("• Object → Boolean: select the cutter, then the main object, and pick Difference, Union or Intersect");
+            ui.separator();
             ui.heading("Sculpt Mode (Apple Pencil)");
             ui.label("• Add → Sculpt Ball gives a smooth, even base; or Subdivide any mesh for detail");
             ui.label("• The pencil sculpts, pressure sets the strength. Fingers only navigate, a resting palm is ignored");
@@ -3939,6 +4440,7 @@ impl PolyforgeApp {
             ui.label("W select · B box · G move · R rotate · S scale (hold Ctrl to snap, Shift for precision)");
             ui.label("A select all · Alt+A none · X/Delete delete · Shift+D duplicate");
             ui.label("E extrude · I inset · M merge · L select linked · F frame selected · H x-ray");
+            ui.label("Ctrl+B bevel · Ctrl+R loop cut · K knife · O soft (proportional) editing");
             ui.label("Shift+H show only selected · Alt+H show all · File → Save picture (PNG)");
             ui.label("Ctrl+Z undo · Ctrl+Shift+Z redo · Ctrl+S save project · Esc cancel drag");
             ui.label("Sculpt: X draw · C clay · Shift+C crease · I inflate · S smooth · T flatten · P pinch · G grab · K snake hook · M mask");
@@ -4039,6 +4541,8 @@ impl PolyforgeApp {
                 } else {
                     Drag::Orbit
                 }
+            } else if self.tool == Tool::Knife && self.mode == Mode::Edit {
+                Drag::Knife(to_pos(start))
             } else if self.tool == Tool::Box {
                 Drag::Box(to_pos(start))
             } else {
@@ -4084,6 +4588,11 @@ impl PolyforgeApp {
             if let Some(Drag::Box(start)) = self.drag {
                 if let Some(end) = pointer {
                     self.box_select(&view, Rect::from_two_pos(start, to_pos(end)), shift);
+                }
+            }
+            if let Some(Drag::Knife(start)) = self.drag {
+                if let Some(end) = pointer {
+                    self.knife_cut(&view, to_vec2(start), end);
                 }
             }
             if let Some(Drag::Transform(_)) = self.drag {
@@ -4378,6 +4887,13 @@ impl PolyforgeApp {
             for p in pts.into_iter().flatten() {
                 painter.circle(p, 6.0, col, Stroke::new(2.0, Color32::WHITE));
             }
+        }
+        // Knife line.
+        if let (Some(Drag::Knife(start)), Some(p)) = (&self.drag, ui.ctx().pointer_latest_pos()) {
+            let col = glass::ACCENT;
+            painter.line_segment([*start, p], Stroke::new(2.0, col));
+            painter.circle_filled(*start, 4.0, col);
+            painter.circle_filled(p, 4.0, col);
         }
         // Box selection rectangle.
         if let (Some(Drag::Box(start)), Some(p)) = (&self.drag, ui.ctx().pointer_latest_pos()) {
@@ -5043,4 +5559,49 @@ impl eframe::App for PolyforgeApp {
     fn auto_save_interval(&self) -> std::time::Duration {
         std::time::Duration::from_secs(5)
     }
+}
+
+/// Vertices near the selection that follow it partly when proportional editing is on: index,
+/// world position and a smooth falloff weight from 1 (touching) to 0 (at `radius`).
+fn proportional_weights(
+    mesh: &Mesh,
+    model: Mat4,
+    sel: &HashSet<u32>,
+    picked: &[Vec3],
+    radius: f32,
+) -> Vec<(u32, Vec3, f32)> {
+    let cell = |p: Vec3| {
+        let c = (p / radius).floor();
+        (c.x as i64, c.y as i64, c.z as i64)
+    };
+    let mut grid: HashMap<(i64, i64, i64), Vec<Vec3>> = HashMap::new();
+    for &p in picked {
+        grid.entry(cell(p)).or_default().push(p);
+    }
+    let mut out = Vec::new();
+    for (i, &lp) in mesh.positions.iter().enumerate() {
+        if sel.contains(&(i as u32)) {
+            continue;
+        }
+        let w = model.transform_point3(lp);
+        let (cx, cy, cz) = cell(w);
+        let mut best = f32::MAX;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(ps) = grid.get(&(cx + dx, cy + dy, cz + dz)) {
+                        for p in ps {
+                            best = best.min(p.distance_squared(w));
+                        }
+                    }
+                }
+            }
+        }
+        let d = best.sqrt();
+        if d < radius {
+            let t = 1.0 - d / radius;
+            out.push((i as u32, w, t * t * (3.0 - 2.0 * t)));
+        }
+    }
+    out
 }

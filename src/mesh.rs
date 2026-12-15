@@ -668,7 +668,7 @@ impl Mesh {
     }
 
     /// Removes repeated consecutive indices and degenerate faces.
-    fn clean_faces(&mut self) {
+    pub(crate) fn clean_faces(&mut self) {
         for f in &mut self.faces {
             f.dedup();
             while f.len() > 1 && f.first() == f.last() {
